@@ -83,6 +83,7 @@ declare module '@apescoding/ffmpeg-kit-react-native' {
     getCodec(): string | undefined;
     getWidth(): number | undefined;
     getHeight(): number | undefined;
+    getAverageFrameRate(): string | undefined;
   }
 
   export class MediaInformation {

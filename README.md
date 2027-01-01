@@ -72,16 +72,18 @@ Without your own signing key the release is signed with the public debug key. Se
 2. Set the clip length (fixed or random), the speed, the shape and the text. The preview shows the
    result. Clip lengths are measured after the speed change.
 3. To style a text, pick a style, font, size and colours, then drag the text on the preview to
-   where you want it. Emojis and Hindi letters can't be drawn on clips yet.
+   where you want it.
 4. Click **Split video**. Clips go to `C:\SplitVideo` unless you choose another folder.
 
 **Android**
 
 1. **Import:** tap **Choose Video**, or **Browse Files** if it isn't in the gallery.
-2. **Split:** choose fixed or random lengths.
+2. **Split:** choose fixed or random lengths, and the speed if you want to change it.
 3. **Format:** choose the shape, background and clip size.
-4. **Preview:** add text if you want it, then tap the **Split** button. You can leave the app; a
+4. **Preview:** add text if you want it, pick its style and drag it into place, then tap the **Split** button. You can leave the app; a
    notification shows progress and the clips are saved to your gallery.
+
+Emojis and Hindi letters can't be drawn on clips yet, so both apps leave them out.
 
 A new text on Android shows for the first few seconds. Turn on **Whole clip** to keep it on
 screen.
@@ -118,11 +120,12 @@ Watch each part as it's made. Click a finished part to play it.
 ## Features
 
 - Fixed or random clip lengths
-- Windows: speed the video up or slow it down (0.5x to 2x) before it's cut, with the voice kept
+- Speed the video up or slow it down (0.5x to 2x) before it's cut, with the voice kept
   natural or its pitch changed too
 - 9:16, 1:1 or original shape, with a blurred background, black bars or crop to fill
 - Text on every clip, each with its own timing, and automatic part numbers
-- Windows: drag each text into place and choose from 16 fonts, with size, colours, outline and box
+- Drag each text into place, with one-tap styles, more than a dozen fonts, size, colours, outline
+  and box
 - Small size (540 px wide) or full quality
 - Hardware encoding where the device has it, with a software fallback
 - Runs more clips at once only while that is faster and enough memory stays free

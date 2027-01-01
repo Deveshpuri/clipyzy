@@ -94,6 +94,22 @@ function sanitizeText(raw) {
 }
 
 /**
+ * Text without what the clips can't show: emojis, which the fonts have no shape for, and
+ * scripts such as Hindi, whose letters join and which drawtext breaks apart. Plain code
+ * ranges, because Hermes does not read \p{...} everywhere.
+ */
+function drawableText(text) {
+  return Array.from(text)
+    .filter((char) => {
+      const code = char.codePointAt(0);
+      return code < 0x0590 || (code >= 0x1e00 && code < 0x2300 && code !== 0x200d) || code === 0xfffd;
+    })
+    .join('')
+    .replace(/ {2,}/g, ' ')
+    .replace(/^ +| +$/gm, '');
+}
+
+/**
  * Share of the frame width text may use when auto-fitting — 95%, leaving 2.5% at each
  * edge. It was 90%, and on top of a width estimate that ran wide, that left roughly a
  * centimetre of dead space either side on a phone; this is half the old margin.
@@ -143,7 +159,7 @@ function fitTextFor({ text, showPart }) {
  * the same block auto-fits differently for a 1080-wide clip than a 720-wide one.
  */
 function sanitizeBlock(raw = {}, { frameWidth, defaultSize }) {
-  const text = sanitizeText(raw.text);
+  const text = sanitizeText(drawableText(String(raw.text ?? '')));
   const showPart = Boolean(raw.showPart);
   const hasCoords = Number.isFinite(Number(raw.x)) && Number.isFinite(Number(raw.y));
   const requested = clampNumber(raw.fontSize, 8, 400, defaultSize);
@@ -277,6 +293,7 @@ module.exports = {
   sanitizeOverlays,
   sanitizeBlock,
   sanitizeText,
+  drawableText,
   autoFitSize,
   fitTextFor,
   textForClip,

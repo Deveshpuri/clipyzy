@@ -72,7 +72,7 @@ export default function FormatScreen() {
           <NoticeCard
             tone="success"
             title="Original format"
-            message="No reformatting needed. Unless you add text, clips are cut without re-encoding."
+            message="No reformatting needed. Unless you add text or change the speed, clips are cut without re-encoding."
           />
         ) : (
           <>

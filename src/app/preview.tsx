@@ -42,6 +42,7 @@ import { WorkflowSteps } from '@/components/WorkflowSteps';
 import { Colors, Radius, Spacing } from '@/constants/colors';
 import { startQueue } from '@/services/exportQueue';
 import type { OverlayInput } from '@/services/videoProcessor';
+import * as overlayModel from '../../shared/overlays';
 import type { Aspect, Background, TextBlock } from '@/store/useAppStore';
 import { useAppStore } from '@/store/useAppStore';
 import { useQueueStore } from '@/store/useQueueStore';
@@ -94,7 +95,7 @@ const BACKGROUND_LABEL: Record<Background, string> = {
 
 /** True once a block would actually draw something — an empty block costs a re-encode for nothing. */
 function blockHasContent(block: TextBlock): boolean {
-  return block.text.trim() !== '' || block.showPart;
+  return overlayModel.drawableText(block.text).trim() !== '' || block.showPart;
 }
 
 /** Strips the UI-only `id` — the exporter's `OverlayInput` shape matches `TextBlock` otherwise field-for-field. */
@@ -124,6 +125,8 @@ export default function PreviewScreen() {
   const segments = useAppStore((s) => s.segments);
   const reset = useAppStore((s) => s.reset);
   const size = useAppStore((s) => s.size);
+  const speed = useAppStore((s) => s.speed);
+  const keepPitch = useAppStore((s) => s.keepPitch);
   const enqueue = useQueueStore((s) => s.enqueue);
   const activeJobs = useQueueStore(
     (s) => s.jobs.filter((job) => job.status === 'running' || job.status === 'queued').length
@@ -162,6 +165,12 @@ export default function PreviewScreen() {
     // Defaults to 0, which never emits timeUpdate: clips would not stop at their end.
     p.timeUpdateEventInterval = 0.25;
   });
+
+  // Hear the clips at the speed and pitch they will have.
+  useEffect(() => {
+    player.preservesPitch = keepPitch;
+    player.playbackRate = speed;
+  }, [player, speed, keepPitch]);
 
   // Play the audio track that will be exported. The player (ExoPlayer) numbers its own
   // tracks and may leave out ones it cannot decode on this device, so tracks are matched
@@ -207,7 +216,8 @@ export default function PreviewScreen() {
 
   const handleDragEnd = (id: string, x: number, y: number) => {
     const yBand: 'top' | 'center' | 'bottom' = y < 33 ? 'top' : y < 66 ? 'center' : 'bottom';
-    updateBlock(id, { x, y, position: yBand });
+    // Close to the middle means the middle: a thumb can't hit it exactly.
+    updateBlock(id, { x: Math.abs(x - 50) < 2 ? 50 : x, y, position: yBand });
   };
 
   // Pinching has just chosen a size by hand — leaving auto-fit on would silently
@@ -229,16 +239,16 @@ export default function PreviewScreen() {
 
   useEffect(() => {
     if (!activeSegment || !timeUpdate) return;
-    if (timeUpdate.currentTime >= activeSegment.endSec) {
+    if (timeUpdate.currentTime >= activeSegment.endSec * speed) {
       player.pause();
       setActiveIndex(null);
     }
-  }, [timeUpdate, activeSegment, player]);
+  }, [timeUpdate, activeSegment, player, speed]);
 
   const playSegment = (index: number) => {
     const segment = segments.find((s) => s.index === index);
     if (!segment) return;
-    player.currentTime = segment.startSec;
+    player.currentTime = segment.startSec * speed;
     setActiveIndex(index);
     player.play();
   };
@@ -255,8 +265,8 @@ export default function PreviewScreen() {
    */
   const previewAtSec = useMemo(() => {
     if (!activeSegment || !timeUpdate) return 0;
-    return Math.max(0, timeUpdate.currentTime - activeSegment.startSec);
-  }, [timeUpdate, activeSegment]);
+    return Math.max(0, timeUpdate.currentTime / speed - activeSegment.startSec);
+  }, [timeUpdate, activeSegment, speed]);
 
   const activeBlocks = useMemo(() => blocks.filter(blockHasContent), [blocks]);
   const overlayForExport: OverlayInput[] | undefined =
@@ -342,6 +352,8 @@ export default function PreviewScreen() {
       sourceUri: videoUri,
       videoAssetId,
       segments,
+      speed,
+      keepPitch,
       aspect,
       background,
       size,
@@ -560,11 +572,11 @@ export default function PreviewScreen() {
         </Card>
 
         {aspect === 'original' &&
-          (overlayEnabled && activeBlocks.length > 0 ? (
+          ((overlayEnabled && activeBlocks.length > 0) || speed !== 1 ? (
             <NoticeCard
               tone="warning"
-              title="Text overlay requires re-encoding"
-              message="Adding text will make processing slower and may increase file size."
+              title="This needs re-encoding"
+              message="Text or another speed makes splitting slower and may increase file size."
             />
           ) : (
             <NoticeCard tone="success" title="Instant split" message="No re-encoding required." />

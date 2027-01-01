@@ -7,6 +7,7 @@ import { SegmentedControl } from '@/components/SegmentedControl';
 import { Colors, Radius, Spacing } from '@/constants/colors';
 import type { TextBlock } from '@/store/useAppStore';
 import * as sharedFonts from '../../shared/fonts';
+import * as overlayModel from '../../shared/overlays';
 
 const FONT_LABELS: Record<string, string> = Object.fromEntries(
   Object.entries(sharedFonts.FONT_PATHS as Record<string, { label: string }>).map(([id, entry]) => [
@@ -38,24 +39,96 @@ const SIZE_PRESETS: { label: string; value: number }[] = [
 const STROKE_WIDTH_ON = 3;
 const BOX_OPACITY_ON = 0.45;
 
-/** One-tap starting points, applied to whichever block is selected. */
-/** The two styles that suit most short-form clips — loud captions, and quieter titles.
- *  Marked Recommended, as on the website. */
-const RECOMMENDED_PRESETS = new Set(['Hype', 'Emotional']);
-
-const PRESETS: { label: string; patch: Partial<TextBlock> }[] = [
-  {
-    label: 'Cinematic',
-    patch: { font: 'bebas', color: '#FFFFFF', strokeColor: '#000000', strokeWidth: STROKE_WIDTH_ON, boxOpacity: 0 },
-  },
-  {
-    label: 'Hype',
-    patch: { font: 'anton', color: '#FFFFFF', strokeColor: '#000000', strokeWidth: 8 },
-  },
-  { label: 'Anime', patch: { font: 'teko' } },
-  { label: 'Legendary', patch: { font: 'cinzel' } },
-  { label: 'Emotional', patch: { font: 'cormorant' } },
+/** One-tap looks. The first six are the desktop app's; each sets the whole look, so
+ *  nothing is left over from the one before. */
+type Look = Pick<TextBlock, 'font' | 'color' | 'strokeWidth' | 'strokeColor' | 'boxOpacity' | 'boxColor'>;
+const look = (font: string, patch: Partial<Look> = {}): Look => ({
+  font,
+  color: '#FFFFFF',
+  strokeWidth: STROKE_WIDTH_ON,
+  strokeColor: '#000000',
+  boxOpacity: 0,
+  boxColor: '#000000',
+  ...patch,
+});
+const PRESETS: { label: string; patch: Look }[] = [
+  { label: 'Classic', patch: look('sans', { boxOpacity: BOX_OPACITY_ON }) },
+  { label: 'Bold', patch: look('anton', { strokeWidth: 6 }) },
+  { label: 'Hype', patch: look('bangers', { color: '#FFD400', strokeWidth: 6 }) },
+  { label: 'Cinema', patch: look('bebas', { strokeWidth: 0, boxOpacity: 0.6 }) },
+  { label: 'Clean', patch: look('montserrat') },
+  { label: 'Label', patch: look('montserrat', { color: '#111111', strokeWidth: 0, boxOpacity: 1, boxColor: '#FFFFFF' }) },
+  { label: 'Anime', patch: look('teko') },
+  { label: 'Legendary', patch: look('cinzel') },
+  { label: 'Emotional', patch: look('cormorant') },
 ];
+
+const STROKE_OPTIONS = [
+  { label: 'Off', value: 0 },
+  { label: 'Thin', value: STROKE_WIDTH_ON },
+  { label: 'Medium', value: 6 },
+  { label: 'Thick', value: 10 },
+];
+const BOX_OPTIONS = [
+  { label: 'Off', value: 0 },
+  { label: 'Light', value: BOX_OPACITY_ON },
+  { label: 'Strong', value: 0.75 },
+  { label: 'Solid', value: 1 },
+];
+const PLACES: { label: string; y: number; position: TextBlock['position'] }[] = [
+  { label: 'Top', y: 12, position: 'top' },
+  { label: 'Middle', y: 50, position: 'center' },
+  { label: 'Bottom', y: 90, position: 'bottom' },
+];
+
+/** Swatches, plus a box for any other colour. */
+function ColorRow({
+  label,
+  value,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  value: string;
+  onChange: (color: string) => void;
+  disabled?: boolean;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <View style={styles.optionRow}>
+        {COLOR_PRESETS.map((color) => (
+          <Pressable
+            key={color}
+            onPress={() => onChange(color)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel={`${label} ${color}`}
+            disabled={disabled}
+            style={[styles.swatch, { backgroundColor: color }, value.toUpperCase() === color.toUpperCase() && styles.swatchSelected]}
+          />
+        ))}
+        <TextInput
+          style={[styles.numberInput, styles.hexInput]}
+          accessibilityLabel={`${label} code`}
+          autoCapitalize="characters"
+          autoCorrect={false}
+          maxLength={7}
+          editable={!disabled}
+          value={draft ?? value.toUpperCase()}
+          selectTextOnFocus
+          onChangeText={(text) => {
+            setDraft(text);
+            const hex = text.trim().replace(/^#?/, '#');
+            if (/^#[0-9a-fA-F]{6}$/.test(hex)) onChange(hex.toUpperCase());
+          }}
+          onBlur={() => setDraft(null)}
+        />
+      </View>
+    </>
+  );
+}
 
 /**
  * A number box that can be cleared and typed into.
@@ -133,12 +206,11 @@ export function BlockEditorPanel({ block, favorites, fontsLoaded, onToggleFavori
 
   return (
     <View style={styles.wrap}>
-      <Text style={styles.fieldLabel}>Presets</Text>
-      <Text style={styles.presetHint}>★ Recommended: Hype for loud captions, Emotional for titles.</Text>
+      <Text style={styles.fieldLabel}>Style</Text>
       <View style={styles.optionRow}>
         {PRESETS.map((preset) => (
           <Chip key={preset.label} onPress={() => onChange(preset.patch)} disabled={disabled}>
-            {RECOMMENDED_PRESETS.has(preset.label) ? `${preset.label} ★` : preset.label}
+            {preset.label}
           </Chip>
         ))}
       </View>
@@ -155,6 +227,9 @@ export function BlockEditorPanel({ block, favorites, fontsLoaded, onToggleFavori
         numberOfLines={4}
         textAlignVertical="top"
       />
+      {overlayModel.drawableText(block.text) !== block.text.replace(/ {2,}/g, ' ').replace(/^ +| +$/gm, '') && (
+        <Text style={styles.hint}>Emojis and Hindi letters can’t be drawn on clips yet, so they are left out.</Text>
+      )}
 
       <View style={styles.toggleRow}>
         <Text style={styles.cardSubtitle}>Include “Part N”</Text>
@@ -213,69 +288,74 @@ export function BlockEditorPanel({ block, favorites, fontsLoaded, onToggleFavori
             {preset.label}
           </Chip>
         ))}
+        <Chip onPress={() => onChange({ fontSize: Math.max(10, block.fontSize - 5) })} disabled={disabled}>
+          A −
+        </Chip>
+        <Chip onPress={() => onChange({ fontSize: Math.min(400, block.fontSize + 5) })} disabled={disabled}>
+          A +
+        </Chip>
       </View>
-      <Text style={styles.hint}>Or pinch the block on the preview to size it by hand.</Text>
+      <Text style={styles.hint}>Now {block.fontSize}. Or pinch the block on the preview to size it by hand.</Text>
 
-      <Text style={styles.fieldLabel}>Colour</Text>
+      <ColorRow
+        key={`text-${block.id}`}
+        label="Text colour"
+        value={block.color}
+        onChange={(color) => onChange({ color })}
+        disabled={disabled}
+      />
+
+      <Text style={styles.fieldLabel}>Outline</Text>
       <View style={styles.optionRow}>
-        {COLOR_PRESETS.map((color) => (
-          <Pressable
-            key={color}
-            onPress={() => onChange({ color })}
-            hitSlop={4}
-            accessibilityLabel={`Text colour ${color}`}
-            disabled={disabled}
-            style={[styles.swatch, { backgroundColor: color }, block.color === color && styles.swatchSelected]}
-          />
+        {STROKE_OPTIONS.map(({ label, value }) => (
+          <Chip key={label} selected={block.strokeWidth === value} onPress={() => onChange({ strokeWidth: value })} disabled={disabled}>
+            {label}
+          </Chip>
         ))}
       </View>
-
-      <View style={styles.toggleRow}>
-        <Text style={styles.cardSubtitle}>Outline</Text>
-        <Switch
-          value={block.strokeWidth > 0}
-          onValueChange={(on) => onChange({ strokeWidth: on ? STROKE_WIDTH_ON : 0 })}
+      {/* A colour for something invisible would be a control that does nothing. */}
+      {block.strokeWidth > 0 && (
+        <ColorRow
+          key={`stroke-${block.id}`}
+          label="Outline colour"
+          value={block.strokeColor}
+          onChange={(strokeColor) => onChange({ strokeColor })}
           disabled={disabled}
-          trackColor={{ false: Colors.disabled, true: Colors.accent }}
-          thumbColor={Colors.text}
         />
-      </View>
-
-      <View style={styles.toggleRow}>
-        <Text style={styles.cardSubtitle}>Background box</Text>
-        <Switch
-          value={block.boxOpacity > 0}
-          onValueChange={(on) => onChange({ boxOpacity: on ? BOX_OPACITY_ON : 0 })}
-          disabled={disabled}
-          trackColor={{ false: Colors.disabled, true: Colors.accent }}
-          thumbColor={Colors.text}
-        />
-      </View>
-
-      {/* Only when the box is actually on: a colour picker for something invisible is
-          a control that does nothing, which reads as a bug. The website has had this
-          since the block editor shipped; without it every box here was black. */}
-      {block.boxOpacity > 0 && (
-        <>
-          <Text style={styles.fieldLabel}>Box colour</Text>
-          <View style={styles.optionRow}>
-            {COLOR_PRESETS.map((color) => (
-              <Pressable
-                key={`box-${color}`}
-                onPress={() => onChange({ boxColor: color })}
-                hitSlop={4}
-                accessibilityLabel={`Box colour ${color}`}
-                disabled={disabled}
-                style={[
-                  styles.swatch,
-                  { backgroundColor: color },
-                  block.boxColor === color && styles.swatchSelected,
-                ]}
-              />
-            ))}
-          </View>
-        </>
       )}
+
+      <Text style={styles.fieldLabel}>Background box</Text>
+      <View style={styles.optionRow}>
+        {BOX_OPTIONS.map(({ label, value }) => (
+          <Chip key={label} selected={block.boxOpacity === value} onPress={() => onChange({ boxOpacity: value })} disabled={disabled}>
+            {label}
+          </Chip>
+        ))}
+      </View>
+      {block.boxOpacity > 0 && (
+        <ColorRow
+          key={`box-${block.id}`}
+          label="Box colour"
+          value={block.boxColor}
+          onChange={(boxColor) => onChange({ boxColor })}
+          disabled={disabled}
+        />
+      )}
+
+      <Text style={styles.fieldLabel}>Position</Text>
+      <View style={styles.optionRow}>
+        {PLACES.map(({ label, y, position }) => (
+          <Chip
+            key={label}
+            selected={block.x === 50 && block.y === y}
+            onPress={() => onChange({ x: 50, y, position })}
+            disabled={disabled}
+          >
+            {label}
+          </Chip>
+        ))}
+      </View>
+      <Text style={styles.hint}>Or drag the text on the preview.</Text>
 
       <Text style={styles.fieldLabel}>Alignment</Text>
       <SegmentedControl options={ALIGN_OPTIONS} value={block.align} onChange={(align) => onChange({ align })} />
@@ -346,7 +426,6 @@ export function BlockEditorPanel({ block, favorites, fontsLoaded, onToggleFavori
 }
 
 const styles = StyleSheet.create({
-  presetHint: { color: Colors.textSecondary, fontSize: 11, marginTop: -4 },
   wrap: { gap: Spacing.xs },
   fieldLabel: { color: Colors.textSecondary, fontSize: 12, fontWeight: '600', marginTop: Spacing.xs },
   optionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.sm, paddingVertical: Spacing.xs },
@@ -399,5 +478,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.md,
     paddingVertical: Spacing.sm,
   },
+  hexInput: { width: 104, minHeight: 40 },
   numberInputDisabled: { opacity: 0.5 },
 });

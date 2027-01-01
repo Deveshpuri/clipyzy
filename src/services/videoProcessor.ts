@@ -125,7 +125,14 @@ function resolveFontFile(): string {
   return FONT_CANDIDATES[0];
 }
 
-type SourceVideo = { width: number; height: number; codec: string; durationSec: number };
+type SourceVideo = { width: number; height: number; codec: string; durationSec: number; fps: number };
+
+/** Frames a second from ffprobe's "30000/1001", or 30 when it makes no sense. */
+function frameRate(value: string | undefined): number {
+  const [n, d] = String(value ?? '').split('/').map(Number);
+  const fps = n / (d || 1);
+  return fps >= 1 && fps <= 240 ? fps : 30;
+}
 
 /** True when the stream is stored sideways, as phone cameras do for portrait video. */
 function isTurned(sideData: unknown, tags: Record<string, unknown> | undefined): boolean {
@@ -156,6 +163,7 @@ async function probeVideo(path: string): Promise<SourceVideo | null> {
           height: turned ? stored : height,
           codec: String(stream.getCodec() ?? '').toLowerCase(),
           durationSec: Number(info?.getDuration()) || 0,
+          fps: frameRate(stream.getAverageFrameRate()),
         };
       }
     }
@@ -303,6 +311,38 @@ function buildFilter(
   return { flag: base.flag, value: `${base.value},${drawn}` };
 }
 
+/** Plays the source at another speed. Null everywhere means "leave it alone". */
+type SpeedChange = { factor: number; video: string; audio: string } | null;
+
+/**
+ * The filters come before every other one: spare frames are dropped before any work is
+ * spent on them, and text timings count in finished-clip seconds. Same as the desktop app.
+ *
+ * `keepPitch` stretches the sound so voices stay natural. Without it the sound is replayed
+ * at another rate, like a tape: higher when faster, deeper when slower.
+ */
+function speedChange(factor: number, keepPitch: boolean, fps: number): SpeedChange {
+  if (factor === 1) return null;
+  const rate = 48000;
+  return {
+    factor,
+    video: `setpts=PTS/${factor},fps=${fps}`,
+    audio: keepPitch ? `atempo=${factor}` : `aresample=${rate},asetrate=${Math.round(rate * factor)},aresample=${rate}`,
+  };
+}
+
+function withSpeed(filter: Filter | null, change: SpeedChange): Filter | null {
+  if (!change) return filter;
+  if (!filter) return { flag: '-vf', value: `${change.video},${EVEN_DIMS}` };
+  return {
+    flag: filter.flag,
+    value:
+      filter.flag === '-filter_complex'
+        ? filter.value.replace('[0:v]', `[0:v]${change.video},`)
+        : `${change.video},${filter.value}`,
+  };
+}
+
 /** Strips the `file://` scheme expo-file-system uses so ffmpeg gets a plain filesystem path. */
 function toFsPath(uri: string): string {
   return uri.startsWith('file://') ? uri.slice('file://'.length) : uri;
@@ -418,12 +458,14 @@ function buildFfmpegArgs(params: {
   overlays?: OverlayConfig[];
   audio: AudioMap;
   bitrate: number;
+  change: SpeedChange;
 }): string[] {
-  const { inputPath, outputPath, startSec, durSec, aspect, size, background, framing, encoder, overlays, audio } = params;
-  const filter = buildFilter(aspect, size, background, framing, overlays);
+  const { inputPath, outputPath, startSec, durSec, aspect, size, background, framing, encoder, overlays, audio, change } = params;
+  const filter = withSpeed(buildFilter(aspect, size, background, framing, overlays), change);
   const small = size === 'small' && targetDims(aspect, size) !== null;
 
-  const args = ['-y', '-ss', startSec.toFixed(3), '-i', inputPath, '-t', durSec.toFixed(3)];
+  // Clip times are in finished-video seconds; the seek is in the source's.
+  const args = ['-y', '-ss', (startSec * (change?.factor ?? 1)).toFixed(3), '-i', inputPath, '-t', durSec.toFixed(3)];
 
   if (!filter) {
     // No pixel transform needed ('original' aspect): stream-copy like a plain cut,
@@ -459,6 +501,7 @@ function buildFfmpegArgs(params: {
       '-pix_fmt', encoder === 'mediacodec' ? 'nv12' : 'yuv420p');
   }
 
+  if (change && !audio.none) args.push('-af', change.audio);
   args.push(...audioOutArgs(audio, small ? String(SMALL_AUDIO_BITRATE) : undefined), outputPath);
 
   return args;
@@ -546,6 +589,9 @@ export type ClipExportResult = {
 export async function exportSegments(params: {
   sourceUri: string;
   segments: Segment[];
+  /** 0.5 to 2; the segments are in seconds after it. */
+  speed?: number;
+  keepPitch?: boolean;
   aspect: Aspect;
   size?: OutputSize;
   background: Background;
@@ -567,6 +613,8 @@ export async function exportSegments(params: {
 }): Promise<ClipExportResult[]> {
   const { sourceUri, segments, background, title, overlay, onProgress, shouldCancel, size = 'full' } = params;
   let aspect = params.aspect;
+  const wanted = Number(params.speed ?? 1);
+  const speed = Number.isFinite(wanted) ? Math.min(2, Math.max(0.5, wanted)) : 1;
   const baseName = sanitizeTitle(title);
   // Resolved once per export against the file's own track list: an index past the end
   // (a stale choice) falls back to the default flag, as the server does.
@@ -594,7 +642,8 @@ export async function exportSegments(params: {
   const overlayTextFiles: File[] = [];
   const hasOverlayInput = Array.isArray(overlay) ? overlay.length > 0 : Boolean(overlay);
   let dims = targetDims(aspect, size);
-  const source = dims || hasOverlayInput ? await probeVideo(inputPath) : null;
+  const source = dims || hasOverlayInput || speed !== 1 ? await probeVideo(inputPath) : null;
+  const change = speedChange(speed, params.keepPitch ?? true, source?.fps ?? 30);
   const framing = await detectFraming({
     frame: source,
     target: dims,
@@ -604,14 +653,14 @@ export async function exportSegments(params: {
   });
   // Right shape, no text, and a codec every app accepts: cut it as it is, which is
   // near-instant and loses no quality.
-  if (framing.fills && !framing.crop && !hasOverlayInput && source?.codec === 'h264' && !tooBigToCopy(source, dims, size)) {
+  if (!change && framing.fills && !framing.crop && !hasOverlayInput && source?.codec === 'h264' && !tooBigToCopy(source, dims, size)) {
     aspect = 'original';
     dims = null;
   }
   const small = size === 'small' && dims !== null;
   const sourceSize = dims ? null : source;
   const bitrate = small ? SMALL_VIDEO_BITRATE : dims ? bitrateForTarget(source) : bitrateForSize(sourceSize);
-  const encodes = dims !== null || hasOverlayInput;
+  const encodes = dims !== null || hasOverlayInput || change !== null;
   ensureSpaceFor(sourceUri, segments, source?.durationSec ?? 0, encodes ? bitrate + 128_000 : null);
   // Text is laid out at full size, which is what the preview shows, and scaled with the clip.
   const textScale = small ? SMALL_SCALE : 1;
@@ -649,7 +698,7 @@ export async function exportSegments(params: {
   // Fast path: nothing to re-encode, so a single ffmpeg run produces every clip.
   // Skipped when random lengths would make the boundary list unreasonably large.
   const boundaryChars = uniformClipLength(segments) === null ? boundaryCharCount(segments) : 0;
-  if (rawBlocks.length === 0 && !dims && boundaryChars <= MAX_BOUNDARY_CHARS) {
+  if (!change && rawBlocks.length === 0 && !dims && boundaryChars <= MAX_BOUNDARY_CHARS) {
     const pattern = toFsPath(new File(clipsDirectory, `${baseName}_part%d.mp4`).uri);
     const totalSec = segments.length > 0 ? segments[segments.length - 1].endSec : 0;
     const onStats = (statistics: Statistics) => {
@@ -791,7 +840,7 @@ export async function exportSegments(params: {
         });
       }
 
-      const encodes = buildFilter(aspect, size, background, framing, overlayConfigs) !== null;
+      const encodes = change !== null || buildFilter(aspect, size, background, framing, overlayConfigs) !== null;
       const run = async (encoder: VideoEncoder) => {
         const session = await runFfmpeg(
           buildFfmpegArgs({
@@ -807,6 +856,7 @@ export async function exportSegments(params: {
             overlays: overlayConfigs,
             audio,
             bitrate,
+            change,
           }),
           onStats
         );

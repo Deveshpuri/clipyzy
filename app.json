@@ -2,7 +2,7 @@
   "expo": {
     "name": "Clipyzy",
     "slug": "clipyzy",
-    "version": "1.0.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "clipyzy",
@@ -12,6 +12,7 @@
     },
     "android": {
       "package": "com.carrigar.videosplitter",
+      "versionCode": 3,
       "adaptiveIcon": {
         "backgroundColor": "#0B0A12",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

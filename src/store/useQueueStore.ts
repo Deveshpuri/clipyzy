@@ -13,7 +13,11 @@ export type JobRequest = {
   title: string;
   sourceUri: string;
   videoAssetId: string | null;
+  /** In finished-clip seconds: at 2x, a clip covers twice as much of the source. */
   segments: Segment[];
+  /** Absent on jobs queued by older versions, which played at the source's speed. */
+  speed?: number;
+  keepPitch?: boolean;
   aspect: Aspect;
   background: Background;
   /** Absent on jobs queued by older versions, which were all full size. */

@@ -125,6 +125,11 @@ type AppState = {
   /** Which track the clips get: an index, 'none', or null for the file's default. */
   audioTrack: AudioChoice;
 
+  /** How much faster the clips play than the source: 0.5 to 2. Clip lengths are after it. */
+  speed: number;
+  /** Keeps voices natural at another speed; off, they go higher or deeper with it. */
+  keepPitch: boolean;
+
   splitMode: SplitMode;
   fixedSeconds: number;
   randomMin: number;
@@ -148,6 +153,8 @@ type AppState = {
   setSize: (size: OutputSize) => void;
   setAudioTracks: (tracks: AudioTrackInfo[] | null) => void;
   setAudioTrack: (choice: AudioChoice) => void;
+  setSpeed: (speed: number) => void;
+  setKeepPitch: (keepPitch: boolean) => void;
   setSplitMode: (mode: SplitMode) => void;
   setFixedSeconds: (seconds: number) => void;
   setRandomRange: (min: number, max: number) => void;
@@ -173,6 +180,8 @@ function freshState() {
     size: 'small' as OutputSize,
     audioTracks: null as AudioTrackInfo[] | null,
     audioTrack: null as AudioChoice,
+    speed: 1,
+    keepPitch: true,
     splitMode: 'fixed' as SplitMode,
     fixedSeconds: 30,
     randomMin: 25,
@@ -234,6 +243,8 @@ export const useAppStore = create<AppState>((set) => ({
         state.audioTrack !== null ? state.audioTrack : audioTracks?.find((t) => t.isDefault)?.index ?? null,
     })),
   setAudioTrack: (audioTrack) => set({ audioTrack }),
+  setSpeed: (speed) => set({ speed }),
+  setKeepPitch: (keepPitch) => set({ keepPitch }),
   setSplitMode: (splitMode) => set({ splitMode }),
   setFixedSeconds: (fixedSeconds) => set({ fixedSeconds }),
   setRandomRange: (randomMin, randomMax) => set({ randomMin, randomMax }),

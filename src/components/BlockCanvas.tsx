@@ -9,11 +9,15 @@ import Animated, {
 } from 'react-native-reanimated';
 
 import { fontFamilyFor } from '@/components/textFonts';
+import { lineWidthEm } from '../../shared/fontMetrics';
 import * as overlayModel from '../../shared/overlays';
-import { Colors, Radius, Spacing } from '@/constants/colors';
+import { Colors, Radius } from '@/constants/colors';
 import type { TextBlock } from '@/store/useAppStore';
 
 const MIN_FONT_SIZE = 8;
+
+/** Where the outline's copies of the text sit around it: eight directions, one step away. */
+const OUTLINE_STEPS = Array.from({ length: 8 }, (_, i) => [Math.cos((i * Math.PI) / 4), Math.sin((i * Math.PI) / 4)]);
 
 /**
  * Extra grabbable margin around a block, in points.
@@ -43,7 +47,8 @@ type Props = {
 /** What this block actually shows on part 1 — mirrors `textForClip` in shared/overlays.js. */
 function previewTextFor(block: TextBlock): string {
   const lines: string[] = [];
-  if (block.text) lines.push(block.text);
+  const words = overlayModel.drawableText(block.text);
+  if (words) lines.push(words);
   if (block.showPart) lines.push('Part 1');
   return lines.join('\n');
 }
@@ -116,7 +121,7 @@ function BlockLayer({
   // larger than the export, which is the opposite of what a preview is for. 1080 is the
   // width the canvas scales against below, and the width of the high-quality outputs.
   const shownSize = block.autoFit
-    ? overlayModel.autoFitSize(overlayModel.fitTextFor(block), 1080, block.fontSize, block.font)
+    ? overlayModel.autoFitSize(overlayModel.fitTextFor({ ...block, text: overlayModel.drawableText(block.text) }), 1080, block.fontSize, block.font)
     : block.fontSize;
 
   const pinchBase = useSharedValue(shownSize);
@@ -197,15 +202,37 @@ function BlockLayer({
     [boxSize.width, boxSize.height, size.width, size.height]
   );
 
+  const text = previewTextFor(block);
+  const widestEm = text.split('\n').reduce((max, line) => Math.max(max, lineWidthEm(line, block.font) ?? 0), 0);
+
   // While the frame is being pinched, the selected block follows that live value; every
-  // other block, and every other moment, uses its own committed size.
+  // other block, and every other moment, uses its own committed size. The width is set
+  // along with the size: clips never wrap a line, and a stale measurement did here.
   const textStyle = useAnimatedStyle(() => {
     const live = framePinch && selected && pinchActive.value === 1 ? livePinchSize.value : pinchSize.value;
-    return { fontSize: Math.max(6, (live * boxSize.width) / 1080) };
-  }, [boxSize.width, framePinch, selected]);
+    const fontSize = Math.max(6, (live * boxSize.width) / 1080);
+    return { fontSize, minWidth: Math.ceil(fontSize * widestEm * 1.04 + (32 * boxSize.width) / 1080) };
+  }, [boxSize.width, framePinch, selected, widestEm]);
 
-  const text = previewTextFor(block);
   if (text === '') return null;
+
+  // Output pixels, at the 1080 width everything is laid out in, to points on this screen.
+  const scale = boxSize.width / 1080;
+  const stroke = block.strokeWidth * scale;
+  const fontFamily = fontFamilyFor(block.font, fontsLoaded);
+  const lettering = [
+    styles.text,
+    { fontSize: Math.max(6, shownSize * scale) },
+    textStyle,
+    {
+      fontFamily,
+      // Only on the system's own face: asking a bundled one for a weight it has no file
+      // for makes Android drop it and draw the system font.
+      fontWeight: block.font === 'sans-bold' ? ('700' as const) : ('400' as const),
+      textAlign: block.align,
+      padding: 16 * scale,
+    },
+  ];
 
   return (
     <GestureDetector gesture={gesture}>
@@ -217,25 +244,29 @@ function BlockLayer({
         style={[styles.layer, containerStyle, { zIndex: selected ? 10 : 1 }]}
         hitSlop={GRAB_MARGIN}
       >
-        <Animated.Text
-          style={[
-            styles.text,
-            textStyle,
-            {
-              color: block.color,
-              textAlign: block.align,
-              fontFamily: fontFamilyFor(block.font, fontsLoaded),
-              backgroundColor:
-                block.boxOpacity > 0 ? hexToRgba(block.boxColor, block.boxOpacity) : 'transparent',
-              textShadowColor: block.strokeWidth > 0 ? block.strokeColor : 'transparent',
-              textShadowRadius: block.strokeWidth > 0 ? Math.min(6, block.strokeWidth) : 0,
-              textShadowOffset: { width: 0, height: 0 },
-              opacity: block.opacity,
-            },
-          ]}
+        <View
+          style={{
+            opacity: block.opacity,
+            backgroundColor: block.boxOpacity > 0 ? hexToRgba(block.boxColor, block.boxOpacity) : 'transparent',
+          }}
         >
-          {text}
-        </Animated.Text>
+          {/* React Native has no text outline, and a shadow came out as a soft glow, so the
+              outline is the same text drawn around itself. */}
+          {stroke > 0 &&
+            OUTLINE_STEPS.map(([dx, dy]) => (
+              <Animated.Text
+                key={`${dx},${dy}`}
+                style={[
+                  ...lettering,
+                  styles.outline,
+                  { color: block.strokeColor, transform: [{ translateX: dx * stroke }, { translateY: dy * stroke }] },
+                ]}
+              >
+                {text}
+              </Animated.Text>
+            ))}
+          <Animated.Text style={[...lettering, { color: block.color }]}>{text}</Animated.Text>
+        </View>
         {/* The drag/resize affordance sits OUTSIDE the text's own box, at a corner — it
             used to be centred over the text itself, which hid whatever glyph was under
             it (a "Part 56" read back as "Pa●56"). */}
@@ -327,13 +358,9 @@ export function BlockCanvas({
 const styles = StyleSheet.create({
   layer: { position: 'absolute' },
   text: {
-    fontWeight: '800',
-    paddingHorizontal: Spacing.sm,
-    paddingVertical: 4,
-    borderRadius: Radius.sm,
-    overflow: 'hidden',
-    maxWidth: 320,
+    includeFontPadding: false,
   },
+  outline: { position: 'absolute', top: 0, left: 0, right: 0 },
   selectionRing: {
     position: 'absolute',
     top: -4,

@@ -85,6 +85,8 @@ async function runJob(id: string): Promise<void> {
     const results = await exportSegments({
       sourceUri: job.sourceUri,
       segments: job.segments,
+      speed: job.speed,
+      keepPitch: job.keepPitch,
       aspect: job.aspect,
       background: job.background,
       size: job.size,

@@ -1,6 +1,6 @@
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 
 import { Card } from '@/components/Card';
 import { Chip } from '@/components/Chip';
@@ -16,9 +16,16 @@ import { computeFixedSegments, computeRandomSegments, type Segment } from '@/uti
 import { formatTime } from '@/utils/time';
 
 const FIXED_PRESETS = [15, 30, 60];
+const SPEED_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 export default function SplitScreen() {
-  const durationSec = useAppStore((s) => s.durationSec);
+  const sourceSec = useAppStore((s) => s.durationSec);
+  const speed = useAppStore((s) => s.speed);
+  const keepPitch = useAppStore((s) => s.keepPitch);
+  const setSpeed = useAppStore((s) => s.setSpeed);
+  const setKeepPitch = useAppStore((s) => s.setKeepPitch);
+  /** How long the video is once sped up or slowed down: what the clips are cut from. */
+  const durationSec = sourceSec / speed;
   const splitMode = useAppStore((s) => s.splitMode);
   const fixedSeconds = useAppStore((s) => s.fixedSeconds);
   const randomMin = useAppStore((s) => s.randomMin);
@@ -31,6 +38,9 @@ export default function SplitScreen() {
   const [customFixedText, setCustomFixedText] = useState(
     FIXED_PRESETS.includes(fixedSeconds) ? '' : String(fixedSeconds)
   );
+  const [speedText, setSpeedText] = useState(SPEED_PRESETS.includes(speed) ? '' : String(speed));
+  const typedSpeed = Number(speedText.replace(',', '.'));
+  const speedInvalid = speedText !== '' && !(typedSpeed >= 0.5 && typedSpeed <= 2);
   const [minText, setMinText] = useState(String(randomMin));
   const [maxText, setMaxText] = useState(String(randomMax));
 
@@ -50,12 +60,12 @@ export default function SplitScreen() {
   const customInvalid = splitMode === 'fixed' && customFixedText !== '' && !(Number(customFixedText) >= 1);
 
   const segments: Segment[] = useMemo(() => {
-    if (durationSec <= 0 || customInvalid) return [];
+    if (durationSec <= 0 || customInvalid || speedInvalid) return [];
     if (splitMode === 'fixed') {
       return fixedSeconds > 0 ? computeFixedSegments(durationSec, fixedSeconds) : [];
     }
     return randomValid ? computeRandomSegments(durationSec, randomMin, randomMax) : [];
-  }, [durationSec, splitMode, fixedSeconds, randomValid, randomMin, randomMax, customInvalid]);
+  }, [durationSec, splitMode, fixedSeconds, randomValid, randomMin, randomMax, customInvalid, speedInvalid]);
 
   useEffect(() => {
     setSegments(segments);
@@ -75,6 +85,12 @@ export default function SplitScreen() {
     if (Number.isFinite(value) && value >= 1) {
       setFixedSeconds(Math.round(value));
     }
+  };
+
+  const onSpeedChange = (text: string) => {
+    setSpeedText(text);
+    const value = Number(text.replace(',', '.'));
+    if (text !== '' && value >= 0.5 && value <= 2) setSpeed(Math.round(value * 100) / 100);
   };
 
   return (
@@ -168,6 +184,56 @@ export default function SplitScreen() {
           </Card>
         )}
 
+        <Card title="Speed" subtitle="Changed before the video is cut, so clips keep the length you chose.">
+          <View style={styles.chipRow}>
+            {SPEED_PRESETS.map((value) => (
+              <Chip
+                key={value}
+                selected={speed === value && speedText === ''}
+                onPress={() => {
+                  setSpeedText('');
+                  setSpeed(value);
+                }}
+              >
+                {value === 1 ? 'Original' : `${value}x`}
+              </Chip>
+            ))}
+          </View>
+          <Text style={styles.fieldLabel}>Custom speed</Text>
+          <View style={styles.inputRow}>
+            <TextInput
+              style={[styles.input, styles.inputFlex]}
+              placeholder={String(speed)}
+              placeholderTextColor={Colors.textMuted}
+              accessibilityLabel="Custom speed, 0.5 to 2"
+              keyboardType="decimal-pad"
+              value={speedText}
+              onChangeText={onSpeedChange}
+            />
+            <Text style={styles.unit}>0.5 to 2</Text>
+          </View>
+          {speedInvalid && <Text style={styles.error}>Enter a speed from 0.5 to 2.</Text>}
+          {speed !== 1 && (
+            <View style={styles.inputRow}>
+              <View style={styles.inputFlex}>
+                <Text style={styles.pitchLabel}>Keep the voice natural</Text>
+                <Text style={styles.resultDetail}>
+                  {keepPitch
+                    ? 'Only the speed changes. Voices keep their normal pitch.'
+                    : `Voices get ${speed > 1 ? 'higher' : 'deeper'}, like a tape played ${speed > 1 ? 'fast' : 'slow'}.`}
+                </Text>
+              </View>
+              <Switch
+                value={keepPitch}
+                onValueChange={setKeepPitch}
+                accessibilityLabel="Keep the voice natural"
+                trackColor={{ false: Colors.disabled, true: Colors.accent }}
+                thumbColor={Colors.text}
+              />
+            </View>
+          )}
+        </Card>
+
         {canProceed && (
           <Card>
             <Text style={styles.resultLabel}>Estimated output</Text>
@@ -176,6 +242,7 @@ export default function SplitScreen() {
             </Text>
             <Text style={styles.resultDetail}>
               {formatTime(durationSec)} video
+              {speed === 1 ? '' : ` (${formatTime(sourceSec)} at ${speed}x)`}
               {splitMode === 'fixed'
                 ? ` → ${fixedSeconds} sec per clip`
                 : ` · ${randomMin}–${randomMax} sec per clip`}
@@ -218,6 +285,7 @@ const styles = StyleSheet.create({
   },
   unit: { color: Colors.textSecondary, fontSize: 13 },
   error: { color: Colors.danger, fontSize: 12 },
+  pitchLabel: { color: Colors.text, fontSize: 14, fontWeight: '600' },
   resultLabel: { color: Colors.textSecondary, fontSize: 12, fontWeight: '600' },
   resultCount: { color: Colors.text, fontSize: 22, fontWeight: '800' },
   resultDetail: { color: Colors.textSecondary, fontSize: 12 },
