@@ -14,7 +14,10 @@ install, and FFmpeg is included.
 The app isn't code-signed, so Windows may show a "Windows protected your PC" message the first
 time. Choose **More info**, then **Run anyway**, or build it yourself with the steps below.
 
-**Android:** build it from source with the steps below.
+**Android:** get `Clipyzy-android.apk` from the same
+[Releases](https://github.com/Deveshpuri/clipyzy/releases) page and open it on your phone.
+Android asks you to allow installs from your browser or file manager the first time. It needs a
+64-bit ARM phone (arm64-v8a), which most phones are.
 
 ## Example
 
