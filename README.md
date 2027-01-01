@@ -5,19 +5,83 @@ Free and unlimited, with no account. Everything runs on your own device.
 
 ![One long video on the left, three numbered 9:16 clips with text on the right](docs/images/example.png)
 
-## Download
+## Get the apps
 
-**Windows:** get `SplitVideo-free.exe` from
-[Releases](https://github.com/Deveshpuri/clipyzy/releases), then double-click it. Nothing to
-install, and FFmpeg is included.
+There is no ready-made download, so you build the apps from this code.
 
-The app isn't code-signed, so Windows may show a "Windows protected your PC" message the first
-time. Choose **More info**, then **Run anyway**, or build it yourself with the steps below.
+### Windows, step by step
 
-**Android:** get `Clipyzy-android.apk` from the same
-[Releases](https://github.com/Deveshpuri/clipyzy/releases) page and open it on your phone.
-Android asks you to allow installs from your browser or file manager the first time. It needs a
-64-bit ARM phone (arm64-v8a), which most phones are.
+1. Install [Node.js](https://nodejs.org/) (18 or newer) and [Git](https://git-scm.com/).
+2. Get the code:
+
+   ```bash
+   git clone https://github.com/Deveshpuri/clipyzy.git
+   cd clipyzy/desktop
+   ```
+
+3. Download
+   [FFmpeg 7.1.1 essentials](https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip),
+   unzip it, and copy `ffmpeg.exe` and `ffprobe.exe` from its `bin` folder into a new folder,
+   `clipyzy/desktop/bin`.
+4. Start the app:
+
+   ```bash
+   npm install
+   npm start
+   ```
+
+5. Optional: make one `.exe` that needs no Node or FFmpeg to run:
+
+   ```bash
+   npm run build
+   ```
+
+   It's saved as `desktop/dist/SplitVideo-free.exe`. It isn't code-signed, so on another
+   computer Windows may say "Windows protected your PC". Choose **More info**, then
+   **Run anyway**.
+
+It listens on `127.0.0.1` only, so nothing leaves your computer.
+
+### Android, step by step
+
+1. Install Node.js 20 or newer, JDK 17 and the Android SDK (it comes with
+   [Android Studio](https://developer.android.com/studio)), and set `ANDROID_HOME` to the SDK
+   folder. On Windows, do all of this inside WSL.
+2. Get the code and build it. The first build can take 15 minutes or more:
+
+   ```bash
+   git clone https://github.com/Deveshpuri/clipyzy.git
+   cd clipyzy
+   npm install
+   npx expo prebuild --platform android --clean
+   cd android
+   ./gradlew assembleRelease
+   ```
+
+3. Copy `app/build/outputs/apk/release/app-release.apk` to your phone and open it. Android asks
+   you to allow installs from your file manager the first time.
+
+Without your own signing key the release is signed with the public debug key. See
+`plugins/withReleaseSigning.js` to set one up.
+
+## How to use
+
+**Windows**
+
+1. Click **Choose video** and pick a video. It's read where it is, not copied.
+2. Set the clip length (fixed or random), the shape and the text. The preview shows the result.
+3. Click **Split video**. Clips go to `C:\SplitVideo` unless you choose another folder.
+
+**Android**
+
+1. **Import:** tap **Choose Video**, or **Browse Files** if it isn't in the gallery.
+2. **Split:** choose fixed or random lengths.
+3. **Format:** choose the shape, background and clip size.
+4. **Preview:** add text if you want it, then tap the **Split** button. You can leave the app; a
+   notification shows progress and the clips are saved to your gallery.
+
+A new text on Android shows for the first few seconds. Turn on **Whole clip** to keep it on
+screen.
 
 ## Example
 
@@ -90,36 +154,6 @@ Estimates from that test, with the same settings:
 Full HD video takes about twice as long on the same laptop. Yours will differ with the device
 and the video.
 
-## Build it yourself
-
-### Windows
-
-Needs Node. Put `ffmpeg.exe` and `ffprobe.exe` in `desktop/bin/` first; they are not in this
-repository.
-
-```bash
-cd desktop
-npm install
-npm start        # run from source
-npm run build    # make dist/SplitVideo-free.exe
-```
-
-It listens on `127.0.0.1` only, so nothing leaves your computer.
-
-### Android
-
-Needs Node, JDK 17 and the Android SDK. On Windows, build inside WSL.
-
-```bash
-npm install
-npx expo prebuild --platform android --clean
-cd android
-./gradlew assembleRelease
-```
-
-Without your own signing key the release is signed with the public debug key. See
-`plugins/withReleaseSigning.js` to set one up.
-
 ## Layout
 
 ```
@@ -137,6 +171,6 @@ The code is under the MIT License, see `LICENSE`. You can use, change and share 
 Fonts are under the SIL Open Font License, see `assets/fonts/OFL.txt`.
 
 The apps use FFmpeg builds that include GPL parts, so follow the GPL if you distribute built
-apps. The Windows download includes the unmodified FFmpeg 7.1.1 essentials build from
+apps. The steps above use the unmodified FFmpeg 7.1.1 essentials build from
 [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), under the GPL v3. Its source code is at
 [ffmpeg.org](https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz).
