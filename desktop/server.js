@@ -19,6 +19,8 @@ const { spawn } = require('child_process');
 
 const { computeFixedSegments, computeRandomSegments, sanitizeTitle } = require('./lib/segments');
 const ffmpeg = require('./lib/ffmpeg');
+const { FONTS, sanitizeOverlay, textForClip } = require('./lib/text');
+const { version: VERSION } = require('./package.json');
 const { createLaneTuner, laneBytes } = require('../shared/laneTuner');
 
 const HOST = '127.0.0.1';
@@ -27,7 +29,6 @@ const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v
 
 const ASPECTS = new Set(['9:16', '1:1', 'original']);
 const BACKGROUNDS = new Set(['blur', 'black', 'crop']);
-const POSITIONS = new Set(['top', 'center', 'bottom']);
 const MIME = { '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.avi': 'video/x-msvideo' };
 const MAX_CLIPS = 5000;
 /** Memory left to everything else on the computer. */
@@ -349,7 +350,7 @@ function snapshot() {
       mode: job.mode || null,
       elapsedMs: job.elapsedMs || (job.startedAt ? Date.now() - job.startedAt : 0),
     }));
-  return { jobs: list, encoder: encoderName, defaultOutputRoot };
+  return { version: VERSION, jobs: list, encoder: encoderName, defaultOutputRoot };
 }
 
 /** Width over height of the clips, which shapes their thumbnails. */
@@ -536,13 +537,10 @@ async function encodeSplit(job, outputDir, baseName, tempDir) {
       const outputPath = path.join(outputDir, `${baseName}_part${segment.index + 1}.mp4`);
 
       // Text goes through files so punctuation can't break filtergraph parsing.
-      const lines = job.overlays
-        .map((t) => ({ ...t, line: [t.text, t.showPart ? `Part ${segment.index + 1}` : ''].filter(Boolean).join(' ') }))
-        .filter((t) => t.line);
-      const overlays = ffmpeg.textLayout(lines, dims || job.source, dims ? job.size : 'full').map((t, n) => {
+      const overlays = job.overlays.map((overlay, n) => {
         const textFilePath = path.join(tempDir, `overlay-${segment.index + 1}-${n}.txt`);
-        fs.writeFileSync(textFilePath, t.line, 'utf8');
-        return { ...t, textFilePath };
+        fs.writeFileSync(textFilePath, textForClip(overlay, segment.index + 1), 'utf8');
+        return { ...overlay, textFilePath };
       });
 
       // ffmpeg reports success even when a damaged source gave it nothing to write.
@@ -551,7 +549,7 @@ async function encodeSplit(job, outputDir, baseName, tempDir) {
         reached = 0;
         const args = ffmpeg.buildClipArgs({
           inputPath: job.sourcePath, outputPath, startSec: segment.startSec, durSec: length,
-          aspect: job.aspect, size: job.size, background: job.background, overlays, encoder: useEncoder, decoder: useDecoder, framing: job.framing,
+          aspect: job.aspect, size: job.size, background: job.background, overlays, frameHeight: (dims || job.source).height, encoder: useEncoder, decoder: useDecoder, framing: job.framing,
           reencode: !needsPixels, speed: job.speed, keepPitch: job.keepPitch, fps: job.source.fps,
         });
         return runForJob(job, args, (text) => {
@@ -888,16 +886,7 @@ async function createJob(req, res) {
     });
   }
 
-  const overlays = (Array.isArray(body.overlays) ? body.overlays : []).slice(0, 2)
-    .filter((t) => t && typeof t === 'object')
-    .map((t) => ({
-      text: String(t.text || '').trim().slice(0, 200),
-      showPart: Boolean(t.showPart),
-      position: POSITIONS.has(t.position) ? t.position : 'bottom',
-      // 0 keeps the text on screen for the whole clip.
-      seconds: Number(t.seconds) === 0 ? 0 : Math.min(600, clipSeconds(t.seconds, 3)),
-    }))
-    .filter((t) => t.text || t.showPart);
+  const overlays = (Array.isArray(body.overlays) ? body.overlays : []).slice(0, 2).map(sanitizeOverlay).filter(Boolean);
   const job = {
     id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     title: sanitizeTitle(String(body.title || path.parse(body.sourcePath).name).slice(0, 80)),
@@ -943,7 +932,7 @@ async function handleApi(req, res, url) {
 
   switch (route) {
     case 'GET /api/ping':
-      return sendJson(res, 200, { app: 'split-video' });
+      return sendJson(res, 200, { app: 'split-video', version: VERSION });
 
     case 'GET /api/events': {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
@@ -954,6 +943,17 @@ async function handleApi(req, res, url) {
         lastSeen = Date.now();
       });
       return;
+    }
+
+    case 'GET /api/fonts':
+      return sendJson(res, 200, Array.from(FONTS, ([id, { label }]) => ({ id, label })));
+
+    case 'GET /api/font': {
+      const font = FONTS.get(url.searchParams.get('id'));
+      if (!font) return sendJson(res, 404, { error: 'Unknown font' });
+      const data = fs.readFileSync(font.file);
+      res.writeHead(200, { 'Content-Type': 'font/ttf', 'Content-Length': data.length, 'Cache-Control': 'private, max-age=3600' });
+      return res.end(data);
     }
 
     case 'GET /api/video':
@@ -1108,17 +1108,53 @@ function cleanTemp() {
   }
 }
 
-/** True when another copy of this app already answers on `port`. */
-function alreadyRunning(port) {
+/** Asks whatever is on `port` a question; resolves to '' when nothing useful answers. */
+function ask(port, method, route, until = () => false) {
   return new Promise((resolve) => {
-    const req = http.get({ host: HOST, port, path: '/api/ping', timeout: 1000 }, (res) => {
-      let raw = '';
-      res.on('data', (chunk) => (raw += chunk));
-      res.on('end', () => resolve(raw.includes('"split-video"')));
+    let raw = '';
+    const done = () => resolve(raw);
+    const req = http.request({ host: HOST, port, path: route, method, timeout: 1500 }, (res) => {
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => {
+        raw += chunk;
+        if (until(raw)) { done(); req.destroy(); }
+      });
+      res.on('end', done);
+      res.on('error', done);
     });
-    req.on('timeout', () => req.destroy());
-    req.on('error', () => resolve(false));
+    req.on('timeout', () => { done(); req.destroy(); });
+    req.on('error', done);
+    req.end();
   });
+}
+
+/** True when version `a` is older than `b`. Copies from before versions existed report none. */
+function isOlder(a, b) {
+  const [x, y] = [a, b].map((v) => String(v || '0').split('.').map(Number));
+  for (let i = 0; i < 3; i += 1) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0);
+  return false;
+}
+
+/**
+ * What to do about a port that is taken: 'free' it was an older copy of this app, now
+ * closed; 'same' a copy worth showing instead; 'other' another program. An older copy used
+ * to be shown as it was, so a new version seemed to have changed nothing. One that is in
+ * the middle of a split is left alone.
+ */
+async function claimPort(port) {
+  const ping = await ask(port, 'GET', '/api/ping');
+  if (!ping.includes('"split-video"')) return 'other';
+  let running = null;
+  try { running = JSON.parse(ping).version; } catch { /* treated as old */ }
+  if (!isOlder(running, VERSION)) return 'same';
+  const state = await ask(port, 'GET', '/api/events', (raw) => raw.includes('\n\n'));
+  if (!state.startsWith('data:') || /"status":"(queued|running)"/.test(state)) return 'same';
+  await ask(port, 'POST', '/api/quit');
+  for (let i = 0; i < 40; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (!(await ask(port, 'GET', '/api/ping'))) return 'free';
+  }
+  return 'same';
 }
 
 let port = Number(process.env.PORT) || DEFAULT_PORT;
@@ -1126,8 +1162,10 @@ const lastPort = port + 19;
 
 server.on('error', async (error) => {
   if (error && error.code === 'EADDRINUSE') {
+    const claim = await claimPort(port);
+    if (claim === 'free') return server.listen(port, HOST);
     // Launched twice: show the running one instead of starting another.
-    if (await alreadyRunning(port)) {
+    if (claim === 'same') {
       if (!process.env.SPLIT_VIDEO_NO_OPEN) openWindow(`http://${HOST}:${port}`);
       return setTimeout(() => process.exit(0), 500);
     }

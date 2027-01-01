@@ -15,6 +15,7 @@ const path = require('path');
 
 const { uniformClipLength, boundaryCharCount, MAX_BOUNDARY_CHARS } = require('../../shared/segments');
 const framingModel = require('../../shared/framing');
+const { buildDrawText } = require('./text');
 const { SMALL_SCALE, SMALL_VIDEO_BITRATE, SMALL_AUDIO_BITRATE, targetDims, tooBigToCopy } = require('../../shared/outputSize');
 
 const HARDWARE_ENCODERS = ['h264_nvenc', 'h264_qsv', 'h264_amf'];
@@ -303,60 +304,6 @@ function buildFormatFilter(aspect, size, background, framing) {
   );
 }
 
-/** Escapes a path for use inside a quoted filtergraph option. */
-function filterPath(value) {
-  return value.replace(/\\/g, '/').replace(/'/g, "'\\\\\\''").replace(/:/g, '\\:');
-}
-
-/** A named font file avoids depending on fontconfig being set up on the machine. */
-const FONT_FILE = [
-  path.join(process.env.SystemRoot || 'C:\\Windows', 'Fonts', 'arial.ttf'),
-  '/System/Library/Fonts/Supplemental/Arial.ttf',
-  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
-].find((candidate) => fs.existsSync(candidate));
-
-/**
- * Sizes and places the texts of one clip. Long lines shrink to fit the width (0.56 em is
- * Arial's average character), and texts sharing a position stack instead of overlapping.
- */
-function textLayout(texts, frame, size) {
-  const scale = size === 'small' ? SMALL_SCALE : 1;
-  const stacked = {};
-  return texts.map((t) => {
-    const normal = Math.max(18, Math.round(frame.height / 18));
-    const fontSize = Math.max(12, Math.min(normal, Math.floor((frame.width * 0.88) / (t.line.length * 0.56))));
-    const shift = stacked[t.position] || 0;
-    stacked[t.position] = shift + Math.round(fontSize * 1.2 + 44 * scale);
-    return { ...t, fontSize, shift, scale };
-  });
-}
-
-/** `drawtext` clause burning one text into the clip; 0 seconds means the whole clip. */
-function buildDrawText(overlay) {
-  const shift = overlay.shift || 0;
-  const scale = overlay.scale || 1;
-  const y =
-    overlay.position === 'top' ? `h*0.07+${shift}`
-      : overlay.position === 'center' ? `(h-text_h)/2+${shift}` : `h*0.90-text_h-${shift}`;
-
-  return [
-    `drawtext=textfile='${filterPath(overlay.textFilePath)}'`,
-    ...(FONT_FILE ? [`fontfile='${filterPath(FONT_FILE)}'`] : []),
-    // The text is literal; without this a `%` is read as a template.
-    'expansion=none',
-    `fontsize=${overlay.fontSize}`,
-    'fontcolor=white',
-    `borderw=${Math.round(3 * scale)}`,
-    'bordercolor=black@0.85',
-    'box=1',
-    'boxcolor=black@0.45',
-    `boxborderw=${16 * scale}`,
-    'x=(w-text_w)/2',
-    `y=${y}`,
-    ...(overlay.seconds > 0 ? [`enable='lt(t,${overlay.seconds})'`] : []),
-  ].join(':');
-}
-
 /**
  * Video and audio filters that play a clip `speed` times as fast. They come before every
  * other filter: spare frames are dropped before any work is spent on them, and text
@@ -378,9 +325,10 @@ function speedFilters(speed, keepPitch, fps) {
  * Builds argv for one clip. With no filter needed (Original aspect, no overlay) this is
  * a stream copy: no decode, no encode.
  *
+ * `frameHeight` is the finished clip's, for sizing the texts.
  * `startSec` and `durSec` are in finished-video time, so at 2x they cover twice as much source.
  */
-function buildClipArgs({ inputPath, outputPath, startSec, durSec, aspect, size, background, overlays = [], encoder, decoder, framing, reencode, speed = 1, keepPitch = true, fps = 30 }) {
+function buildClipArgs({ inputPath, outputPath, startSec, durSec, aspect, size, background, overlays = [], encoder, decoder, framing, reencode, speed = 1, keepPitch = true, fps = 30, frameHeight }) {
   const base = buildFormatFilter(aspect, size, background, framing);
   const small = size === 'small' && Boolean(base);
   // `-nostdin` stops ffmpeg grabbing the console when several run at once.
@@ -390,7 +338,7 @@ function buildClipArgs({ inputPath, outputPath, startSec, durSec, aspect, size, 
 
   let filter = base;
   if (overlays.length > 0) {
-    const drawText = overlays.map(buildDrawText).join(',');
+    const drawText = overlays.map((o) => buildDrawText(o, frameHeight)).join(',');
     // 4:2:0 output needs even dimensions; an untouched source may not have them.
     filter = base ? `${base},${drawText}` : `pad=ceil(iw/2)*2:ceil(ih/2)*2,${drawText}`;
   }
@@ -468,7 +416,6 @@ module.exports = {
   progressSeconds,
   grabFrame,
   detectFraming,
-  textLayout,
   detectEncoder,
   concurrencyFor,
   pickDecoder,

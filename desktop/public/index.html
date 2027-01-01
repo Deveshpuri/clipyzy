@@ -71,16 +71,21 @@
   .srchead { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .srchead div { min-width: 0; }
   .srcname { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .stagewrap { border: 1px solid var(--border); border-radius: 12px; background: #000; display: grid; justify-items: center; padding: 10px; }
+  .stagewrap { border: 1px solid var(--border); border-radius: 12px; background: #000; display: grid; justify-items: center; padding: 10px; user-select: none; }
   .stage { position: relative; overflow: hidden; background: #000; container-type: size; border-radius: 6px; }
-  .stage canvas { position: absolute; inset: -6%; width: 112%; height: 112%; filter: blur(14px); object-fit: cover; }
+  #backdrop { position: absolute; inset: -6%; width: 112%; height: 112%; filter: blur(14px); object-fit: cover; }
   .stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
   .stage.crop video { object-fit: cover; }
-  .burn {
-    position: absolute; left: 50%; transform: translateX(-50%); max-width: none; white-space: nowrap; pointer-events: none;
-    background: rgba(0,0,0,.45); color: #fff; padding: .15em .4em; font-family: Arial, sans-serif;
-    text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000;
-  }
+  .burn { position: absolute; cursor: grab; touch-action: none; border-radius: 4px; }
+  .burn:hover, .burn.on { outline: 1px dashed rgba(255,255,255,.65); }
+  .burn:focus-visible { outline: 2px solid var(--accent-hover); }
+  .burn.moving { cursor: grabbing; }
+  .guide { position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px dashed var(--accent-hover); pointer-events: none; }
+  .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  input[type="color"] { width: 100%; height: 38px; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: none; cursor: pointer; }
+  .field input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .chips button { border: 1px solid var(--border); border-radius: 999px; padding: 6px 14px; font: 600 13px inherit; font-family: inherit; background: none; color: inherit; cursor: pointer; }
+  .chips button:hover { border-color: var(--accent); }
   .nopreview { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 16px; color: var(--text-2); font-size: 12px; }
   .player { display: flex; gap: 8px; align-items: center; }
   .player input { flex: 1; min-width: 0; accent-color: var(--accent); }
@@ -234,8 +239,9 @@
           <div class="stage" id="stage">
             <canvas id="backdrop" width="54" height="96" aria-hidden="true"></canvas>
             <video id="video" preload="auto" muted playsinline></video>
-            <div class="burn" id="burn0" hidden></div>
-            <div class="burn" id="burn1" hidden></div>
+            <div class="guide" id="guide" hidden></div>
+            <canvas class="burn" id="burn0" tabindex="0" role="img" hidden></canvas>
+            <canvas class="burn" id="burn1" tabindex="0" role="img" hidden></canvas>
             <div class="nopreview" id="noPreview" hidden>No preview for this format.<br />Splitting still works.</div>
           </div>
         </div>
@@ -244,7 +250,7 @@
           <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Preview position" />
           <button class="btn ghost small" id="soundBtn" type="button" aria-pressed="false">Sound off</button>
         </div>
-        <p class="hint">Preview of the framing and text.</p>
+        <p class="hint" id="previewHint">Preview of the framing and text.</p>
       </section>
     </div>
 
@@ -490,38 +496,207 @@ function paintBackdrop() {
 
 /** Two independent texts: say, a title that leaves after 15 seconds and a name that stays. */
 const TEXT_DEFAULTS = [
-  { label: 'Text 1', part: true, position: 'bottom', seconds: 15 },
-  { label: 'Text 2', part: false, position: 'top', seconds: 0 },
+  { label: 'Text 1', part: true, y: 87, seconds: 15 },
+  { label: 'Text 2', part: false, y: 10, seconds: 0 },
 ];
 const TEXT_TIMES = [[3, '3 seconds'], [5, '5 seconds'], [8, '8 seconds'], [15, '15 seconds'], [30, '30 seconds'], [0, 'Whole clip']];
+const TEXT_PLACES = [['Top', 10], ['Middle', 50], ['Bottom', 87]];
+const TEXT_STYLES = {
+  Classic: { font: 'arial', color: '#ffffff', stroke: 3, strokeColor: '#000000', boxOpacity: 45, boxColor: '#000000' },
+  Bold: { font: 'anton', color: '#ffffff', stroke: 6, strokeColor: '#000000', boxOpacity: 0, boxColor: '#000000' },
+  Hype: { font: 'bangers', color: '#ffd600', stroke: 8, strokeColor: '#000000', boxOpacity: 0, boxColor: '#000000' },
+  Cinema: { font: 'bebas', color: '#ffffff', stroke: 0, strokeColor: '#000000', boxOpacity: 60, boxColor: '#000000' },
+  Clean: { font: 'montserrat', color: '#ffffff', stroke: 2, strokeColor: '#000000', boxOpacity: 0, boxColor: '#000000' },
+  Label: { font: 'montserrat', color: '#111111', stroke: 0, strokeColor: '#000000', boxOpacity: 100, boxColor: '#ffffff' },
+};
+const LOOK = ['font', 'color', 'stroke', 'strokeColor', 'boxOpacity', 'boxColor'];
 
-$('texts').innerHTML = TEXT_DEFAULTS.map((t, i) => `
-  <div class="col" role="group" aria-label="${t.label}">
+$('texts').innerHTML = `
+  <div class="chips" role="group" aria-label="Which text to edit">${TEXT_DEFAULTS.map((t, i) =>
+    `<label><input type="radio" name="textTab" value="${i}" ${i ? '' : 'checked'} /><span>${t.label}</span></label>`).join('')}</div>
+  ${TEXT_DEFAULTS.map((t, i) => `
+  <div class="col" id="textBox${i}" role="group" aria-label="${t.label}" ${i ? 'hidden' : ''}>
     <label class="field">${t.label}<input type="text" id="text${i}" maxlength="200" placeholder="${t.part ? 'Leave empty for the part number only' : 'Optional second text'}" /></label>
     <label class="switch"><span>Add the part number</span><input type="checkbox" id="part${i}" ${t.part ? 'checked' : ''} /></label>
+    <fieldset><legend>Style</legend><div class="chips">${Object.keys(TEXT_STYLES).map((name) =>
+      `<button type="button" data-style="${name}" data-slot="${i}">${name}</button>`).join('')}</div></fieldset>
     <div class="pair">
-      <label class="field">Position<select id="position${i}">${[['top', 'Top'], ['center', 'Middle'], ['bottom', 'Bottom']]
-        .map(([v, name]) => `<option value="${v}" ${v === t.position ? 'selected' : ''}>${name}</option>`).join('')}</select></label>
+      <label class="field">Font<select id="font${i}"></select></label>
       <label class="field">Show for<select id="seconds${i}">${TEXT_TIMES
         .map(([v, name]) => `<option value="${v}" ${v === t.seconds ? 'selected' : ''}>${name}</option>`).join('')}</select></label>
     </div>
-  </div>`).join('');
+    <div class="row3">
+      <label class="field">Size<input type="range" id="size${i}" min="2" max="16" step="0.25" value="5.5" /></label>
+      <label class="field">Outline<input type="range" id="stroke${i}" min="0" max="12" step="1" value="3" /></label>
+      <label class="field">Box<input type="range" id="boxOpacity${i}" min="0" max="100" step="5" value="45" /></label>
+      <label class="field">Text colour<input type="color" id="color${i}" value="#ffffff" /></label>
+      <label class="field">Outline colour<input type="color" id="strokeColor${i}" value="#000000" /></label>
+      <label class="field">Box colour<input type="color" id="boxColor${i}" value="#000000" /></label>
+    </div>
+    <fieldset><legend>Position (or drag the text on the preview)</legend><div class="chips">${TEXT_PLACES.map(([name, y]) =>
+      `<button type="button" data-y="${y}" data-slot="${i}">${name}</button>`).join('')}</div></fieldset>
+  </div>`).join('')}`;
+
+/** Where the middle of each text sits, as percentages of the frame. */
+const places = TEXT_DEFAULTS.map((t) => ({ x: 50, y: t.y }));
+let fonts = [];
+
+/** The preview uses the very files ffmpeg draws with, so it shows the real letters. */
+async function loadFonts() {
+  try { fonts = await (await fetch('/api/fonts')).json(); } catch { return; }
+  TEXT_DEFAULTS.forEach((_, i) => $(`font${i}`).replaceChildren(...fonts.map((f) => {
+    const option = new Option(f.label, f.id);
+    option.style.fontFamily = `"clip-${f.id}"`;
+    return option;
+  })));
+  await Promise.all(fonts.map(async ({ id }) => {
+    try { document.fonts.add(await new FontFace(`clip-${id}`, `url(/api/font?id=${id})`).load()); } catch { /* drawn in a fallback */ }
+  }));
+  render();
+}
+
+// The same rule as lib/text.js, so the preview leaves out what the clips do.
+const UNDRAWABLE = /(?![\u00A9\u00AE\u2122])[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{1F3FB}-\u{1F3FF}\u200D\uFE0F]|[^\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Common}\p{Script=Inherited}]/gu;
+const cleanText = (value) => value.replace(UNDRAWABLE, '').replace(/ {2,}/g, ' ').trim();
 
 /** The texts that would actually draw something. */
 function activeTexts() {
   if (!$('overlayOn').checked) return [];
-  return TEXT_DEFAULTS.map((_, i) => ({
-    slot: i, text: $(`text${i}`).value.trim(), showPart: $(`part${i}`).checked,
-    position: $(`position${i}`).value, seconds: Number($(`seconds${i}`).value),
-  })).filter((t) => t.text || t.showPart);
+  return TEXT_DEFAULTS.map((_, i) => {
+    const text = cleanText($(`text${i}`).value);
+    const t = { slot: i, text, showPart: $(`part${i}`).checked, seconds: Number($(`seconds${i}`).value), ...places[i] };
+    for (const key of LOOK) t[key] = /^(stroke|boxOpacity)$/.test(key) ? Number($(key + i).value) : $(key + i).value;
+    t.font = t.font || 'arial';
+    t.size = fittedSize(t, Number($(`size${i}`).value));
+    return t;
+  }).filter((t) => t.text || t.showPart);
 }
 const firstLine = (t) => [t.text, t.showPart ? 'Part 1' : ''].filter(Boolean).join(' ');
+
+/** The finished clip's shape; only the proportions matter here. */
+function outputFrame() {
+  const aspect = radio('aspect');
+  return aspect === '9:16' ? [1080, 1920] : aspect === '1:1' ? [1080, 1080] : source ? [source.width, source.height] : [1080, 1920];
+}
+
+const pen = document.createElement('canvas').getContext('2d');
+let clipTotal = 0;
+
+/** The size asked for, or smaller when the longest part number would not fit across. */
+function fittedSize(t, wanted) {
+  const [w, h] = outputFrame();
+  const longest = [t.text, t.showPart ? `Part ${'8'.repeat(String(clipTotal || 88).length)}` : ''].filter(Boolean).join(' ');
+  pen.font = `100px "clip-${t.font}"`;
+  const wide = pen.measureText(longest).width / 100 + (t.boxOpacity ? 0.3 : 0) + t.stroke / 50;
+  return Math.min(wanted, ((w * 0.96) / wide / h) * 100);
+}
+
+/**
+ * Draws one text the way ffmpeg's drawtext will (see buildDrawText in lib/text.js): the box
+ * hugs the letters, the outline grows outwards, and the text is kept inside the frame.
+ */
+function drawBurn(canvas, t, scale) {
+  const [w, h] = outputFrame();
+  const px = Math.max(8, Math.round((h * t.size) / 100));
+  const stroke = Math.round((px * t.stroke) / 100);
+  const pad = t.boxOpacity ? Math.round(px * 0.15) : 0;
+  const edge = Math.max(stroke, pad) + 2;
+  const line = firstLine(t);
+  const ratio = scale * (window.devicePixelRatio || 1);
+  pen.font = `${px}px "clip-${t.font}"`;
+  const m = pen.measureText(line);
+  const up = m.actualBoundingBoxAscent, tall = up + m.actualBoundingBoxDescent, wide = m.width;
+  const x = Math.max(0, Math.min(w - wide, (w * t.x) / 100 - wide / 2));
+  const y = Math.max(0, Math.min(h - tall, (h * t.y) / 100 - tall / 2));
+
+  canvas.width = Math.ceil((wide + edge * 2) * ratio);
+  canvas.height = Math.ceil((tall + edge * 2) * ratio);
+  Object.assign(canvas.style, {
+    left: `${(x - edge) * scale}px`, top: `${(y - edge) * scale}px`,
+    width: `${(wide + edge * 2) * scale}px`, height: `${(tall + edge * 2) * scale}px`,
+  });
+  const g = canvas.getContext('2d');
+  g.scale(ratio, ratio);
+  if (t.boxOpacity) {
+    g.globalAlpha = t.boxOpacity / 100;
+    g.fillStyle = t.boxColor;
+    g.fillRect(edge - pad, edge - pad, wide + pad * 2, tall + pad * 2);
+    g.globalAlpha = 1;
+  }
+  g.font = pen.font;
+  if (stroke) {
+    g.strokeStyle = t.strokeColor;
+    g.lineWidth = stroke * 2;
+    g.lineJoin = 'round';
+    g.strokeText(line, edge, edge + up);
+  }
+  g.fillStyle = t.color;
+  g.fillText(line, edge, edge + up);
+  canvas.setAttribute('aria-label', `${line}. Drag, or use the arrow keys, to move it.`);
+  return { x: ((x + wide / 2) / w) * 100, y: ((y + tall / 2) / h) * 100 };
+}
+
+function selectText(i) {
+  document.querySelector(`input[name="textTab"][value="${i}"]`).checked = true;
+  TEXT_DEFAULTS.forEach((_, n) => {
+    $(`textBox${n}`).hidden = n !== i;
+    $(`burn${n}`).classList.toggle('on', n === i);
+  });
+}
+
+TEXT_DEFAULTS.forEach((_, i) => {
+  const burn = $(`burn${i}`);
+  let from = null;
+  burn.onpointerdown = (e) => {
+    selectText(i);
+    burn.setPointerCapture(e.pointerId);
+    burn.classList.add('moving');
+    // From where it is drawn, which near an edge is not quite where it was asked to be.
+    from = { px: e.clientX, py: e.clientY, ...burn.drawnAt };
+  };
+  burn.onpointermove = (e) => {
+    if (!from) return;
+    const box = $('stage').getBoundingClientRect();
+    const x = Math.min(100, Math.max(0, from.x + ((e.clientX - from.px) / box.width) * 100));
+    const centred = Math.abs(x - 50) < 1.5;
+    places[i] = { x: centred ? 50 : x, y: Math.min(100, Math.max(0, from.y + ((e.clientY - from.py) / box.height) * 100)) };
+    $('guide').hidden = !centred;
+    renderStage();
+  };
+  burn.onpointerup = burn.onpointercancel = () => {
+    from = null;
+    burn.classList.remove('moving');
+    $('guide').hidden = true;
+  };
+  burn.onfocus = () => selectText(i);
+  burn.onkeydown = (e) => {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    places[i] = { x: Math.min(100, Math.max(0, burn.drawnAt.x + step[0])), y: Math.min(100, Math.max(0, burn.drawnAt.y + step[1])) };
+    renderStage();
+  };
+});
+
+$('texts').onclick = (e) => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  const i = Number(button.dataset.slot);
+  if (button.dataset.style) for (const key of LOOK) $(key + i).value = TEXT_STYLES[button.dataset.style][key];
+  if (button.dataset.y) {
+    const y = Number(button.dataset.y);
+    // Beside the other text rather than on top of it.
+    const taken = activeTexts().some((t) => t.slot !== i && Math.abs(t.y - y) < 6 && Math.abs(t.x - 50) < 30);
+    places[i] = { x: 50, y: taken ? y + (y > 60 ? -9 : 9) : y };
+  }
+  render();
+};
 
 /** Mirrors the export geometry: the stage has the output's shape, sizes are relative to it. */
 function renderStage() {
   if (!source) return;
   const aspect = radio('aspect'), background = radio('background');
-  const out = aspect === '9:16' ? [1080, 1920] : aspect === '1:1' ? [1080, 1080] : [source.width, source.height];
+  const out = outputFrame();
   const maxH = Math.min(440, Math.max(240, innerHeight - 300));
   const maxW = $('stage').parentElement.clientWidth - 22 || 360;
   const scale = Math.min(maxW / out[0], maxH / out[1]);
@@ -534,22 +709,12 @@ function renderStage() {
   paintBackdrop();
 
   const texts = activeTexts();
-  const stacked = {};
   TEXT_DEFAULTS.forEach((_, i) => {
     const burn = $(`burn${i}`), t = texts.find((x) => x.slot === i);
     burn.hidden = !t;
-    if (!t) return;
-    const line = firstLine(t);
-    // Same sizing and stacking as textLayout() in lib/ffmpeg.js.
-    const size = Math.max(12, Math.min(Math.max(18, Math.round(out[1] / 18)), Math.floor((out[0] * 0.88) / (line.length * 0.56))));
-    const shift = (stacked[t.position] || 0) * scale;
-    stacked[t.position] = (stacked[t.position] || 0) + Math.round(size * 1.2) + 44;
-    burn.textContent = line;
-    burn.style.fontSize = `${size * scale}px`;
-    burn.style.top = t.position === 'top' ? `calc(7% + ${shift}px)` : t.position === 'center' ? `calc(50% + ${shift}px)` : 'auto';
-    burn.style.bottom = t.position === 'bottom' ? `calc(10% + ${shift}px)` : 'auto';
-    burn.style.transform = t.position === 'center' ? 'translate(-50%,-50%)' : 'translateX(-50%)';
+    if (t) burn.drawnAt = drawBurn(burn, t, scale);
   });
+  $('previewHint').textContent = texts.length ? 'Drag a text to move it. Clips come out looking like this.' : 'Preview of the framing.';
 }
 
 video.addEventListener('loadeddata', () => { video.currentTime = Math.min(1, video.duration / 10) || 0; renderStage(); });
@@ -583,6 +748,8 @@ function render() {
   $('overlayHint').textContent = texts.length
     ? `The first clip shows: ${texts.map((t) => `"${firstLine(t)}" ${t.seconds ? `for ${t.seconds} s` : 'all the way through'}`).join(' and ')}.`
     : 'Nothing to show. Add text or turn on the part number.';
+  const typed = TEXT_DEFAULTS.map((_, i) => $(`text${i}`).value);
+  if (typed.some((t) => cleanText(t) !== t.replace(/ {2,}/g, ' ').trim())) $('overlayHint').textContent += " Emojis and Hindi letters can't be drawn on clips yet, so they are left out.";
 
   const burning = texts.length > 0;
   const instant = aspect === 'original' && !burning && speedValue() === 1;
@@ -627,6 +794,7 @@ function refreshEstimate() {
     const data = await api('/api/preview', { ...settings, durationSec: source.durationSec });
     if (!data || run !== estimateRun) return;
     $('runBtn').disabled = data.count === 0;
+    if (clipTotal !== data.count) { clipTotal = data.count; renderStage(); }
     $('clipCount').textContent = data.count ? `${data.count} clip${data.count === 1 ? '' : 's'}` : 'No clips';
     const length = settings.speed === 1 ? fmtTime(source.durationSec)
       : `${fmtTime(source.durationSec / settings.speed)} (${fmtTime(source.durationSec)} at ${settings.speed}x)`;
@@ -645,6 +813,7 @@ function refreshEstimate() {
 
 $('settings').addEventListener('input', (e) => {
   const t = e.target;
+  if (t.name === 'textTab') selectText(Number(t.value));
   if (t.name === 'preset') $('fixedSeconds').value = t.value;
   if (t.id === 'fixedSeconds') {
     document.querySelectorAll('input[name="preset"]').forEach((el) => (el.checked = el.value === t.value));
@@ -904,9 +1073,14 @@ function applyState({ jobs, encoder, defaultOutputRoot }) {
 
 const events = new EventSource('/api/events');
 let lost = false;
+let version = null;
 events.onmessage = (e) => {
+  const state = JSON.parse(e.data);
+  // A newer app took over from the one that served this page.
+  if (version && state.version !== version) return location.reload();
+  version = state.version;
   if (lost) { lost = false; showError(''); }
-  applyState(JSON.parse(e.data));
+  applyState(state);
 };
 events.onerror = () => {
   lost = true;
@@ -923,7 +1097,9 @@ $('quitBtn').onclick = async () => {
   }
 };
 
+selectText(0);
 render();
+loadFonts();
 </script>
 </body>
 </html>

@@ -71,7 +71,9 @@ Without your own signing key the release is signed with the public debug key. Se
 1. Click **Choose video** and pick a video. It's read where it is, not copied.
 2. Set the clip length (fixed or random), the speed, the shape and the text. The preview shows the
    result. Clip lengths are measured after the speed change.
-3. Click **Split video**. Clips go to `C:\SplitVideo` unless you choose another folder.
+3. To style a text, pick a style, font, size and colours, then drag the text on the preview to
+   where you want it. Emojis and Hindi letters can't be drawn on clips yet.
+4. Click **Split video**. Clips go to `C:\SplitVideo` unless you choose another folder.
 
 **Android**
 
@@ -120,6 +122,7 @@ Watch each part as it's made. Click a finished part to play it.
   natural or its pitch changed too
 - 9:16, 1:1 or original shape, with a blurred background, black bars or crop to fill
 - Text on every clip, each with its own timing, and automatic part numbers
+- Windows: drag each text into place and choose from 16 fonts, with size, colours, outline and box
 - Small size (540 px wide) or full quality
 - Hardware encoding where the device has it, with a software fallback
 - Runs more clips at once only while that is faster and enough memory stays free

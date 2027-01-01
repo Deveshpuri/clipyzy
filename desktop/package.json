@@ -1,6 +1,6 @@
 {
   "name": "split-video-desktop",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "private": true,
   "description": "Desktop build of Split Video — local web UI, bundled ffmpeg, nothing leaves the machine.",
   "main": "server.js",
@@ -12,7 +12,8 @@
   "pkg": {
     "assets": [
       "public/**/*",
-      "bin/**/*"
+      "bin/**/*",
+      "../assets/fonts/*"
     ],
     "outputPath": "dist"
   },
