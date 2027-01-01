@@ -153,45 +153,73 @@ function readJsonBody(req) {
  */
 let powershellExe = null;
 function detectPowerShell() {
-  if (powershellExe) return powershellExe;
-  const probe = require('child_process').spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0'], {
-    windowsHide: true,
+  powershellExe ||= new Promise((resolve) => {
+    const probe = spawn('pwsh', ['-NoProfile', '-Command', 'exit 0'], { windowsHide: true, stdio: 'ignore' });
+    probe.on('error', () => resolve('powershell'));
+    probe.on('close', (code) => resolve(code === 0 ? 'pwsh' : 'powershell'));
   });
-  powershellExe = probe.status === 0 ? 'pwsh' : 'powershell';
   return powershellExe;
 }
 
 /**
- * Runs a PowerShell script and resolves its stdout.
+ * Starts a hidden picker helper that loads everything, then waits for one line on stdin:
+ * 'video' or 'folder'. Starting PowerShell and compiling the window code takes seconds, so
+ * one helper is always kept waiting and a click only has to show the dialog. It ends on its
+ * own if this process goes away, because its stdin closes.
  *
  * `-EncodedCommand` takes base64 UTF-16LE, which sidesteps every layer of quoting
  * between Node, the shell and PowerShell — the source of a long tail of bugs when
  * scripts contain quotes, parentheses or `$`.
  */
-function runPowerShell(script) {
-  const exe = detectPowerShell();
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+async function startPicker() {
+  const exe = await detectPowerShell();
+  const encoded = Buffer.from(PICKER_SCRIPT, 'utf16le').toString('base64');
   // 5.1 needs -STA for dialogs; pwsh is already STA on Windows and rejects the flag.
-  const args = exe === 'pwsh'
-    ? ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded]
-    : ['-STA', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded];
-
-  return new Promise((resolve) => {
-    const child = spawn(exe, args, { windowsHide: true });
+  const args = ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded];
+  const child = spawn(exe, exe === 'pwsh' ? args : ['-STA', ...args], { windowsHide: true });
+  const picker = { child, ended: false };
+  picker.result = new Promise((resolve) => {
     let out = '';
-    child.stdout.on('data', (chunk) => (out += chunk.toString()));
-    child.on('error', () => resolve(''));
-    child.on('close', () => resolve(out.trim()));
+    child.stdout.setEncoding('utf8').on('data', (chunk) => (out += chunk));
+    const end = (text) => { picker.ended = true; resolve(text); };
+    child.on('error', () => end(''));
+    child.on('close', () => end(out.replace(/^\uFEFF/, '').trim()));
   });
+  child.stdin.on('error', () => {});
+  child.stderr.resume();
+  return picker;
+}
+
+let readyPicker = null;
+function warmPicker() {
+  if (process.platform === 'win32') readyPicker ||= startPicker();
+}
+
+/** Shows the native 'video' or 'folder' picker; null when cancelled or unavailable. */
+async function pickWith(kind) {
+  if (process.platform !== 'win32') return null;
+  warmPicker();
+  const taken = readyPicker;
+  readyPicker = null;
+  let picker = await taken;
+  if (picker.ended) picker = await startPicker();
+  picker.child.stdin.end(`${kind}\n`);
+  const picked = await picker.result;
+  warmPicker();
+  return picked && fs.existsSync(picked) ? picked : null;
 }
 
 /**
- * Shared prologue: an off-screen owner window that is actually shown and pushed to the
- * foreground. Windows only grants foreground rights to a visible window, so without
- * this the dialog opens behind the browser and looks like nothing happened.
+ * The picker helper: a hidden owner window plus a timer that lifts the picker to the front.
+ *
+ * The helper runs in the background, so Windows ignores a plain request for the foreground
+ * and the picker opened behind the app. Topmost needs no such permission, so the timer makes
+ * the picker itself topmost, centred on the window the user clicked in. Joining that window's
+ * input queue for a moment is what lets the picker take the keyboard as well.
  */
-const DIALOG_PROLOGUE = `
+const PICKER_SCRIPT = `
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
@@ -202,52 +230,73 @@ $owner.FormBorderStyle = 'None'
 $owner.StartPosition = 'Manual'
 $owner.Size = New-Object System.Drawing.Size(1,1)
 $owner.Location = New-Object System.Drawing.Point(-3000,-3000)
+
+# Best-effort: Add-Type -MemberDefinition needs a C# compiler, which hardened or very old
+# systems may lack. A failure here must not stop the dialog opening.
+$ready = $false
+try {
+  Add-Type -Namespace Native -Name Win -MemberDefinition '
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int t, uint flags);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  public static bool Lift(IntPtr owner, IntPtr app, int left, int top, int right, int bottom) {
+    IntPtr d = GetWindow(owner, 6);
+    if (d == IntPtr.Zero || d == owner || !IsWindowVisible(d)) return false;
+    RECT r, a; GetWindowRect(d, out r);
+    int w = r.R - r.L, h = r.B - r.T, x = r.L, y = r.T;
+    if (app != IntPtr.Zero && GetWindowRect(app, out a)) {
+      x = Math.Max(left, Math.Min(right - w, (a.L + a.R - w) / 2));
+      y = Math.Max(top, Math.Min(bottom - h, (a.T + a.B - h) / 2));
+    }
+    SetWindowPos(d, new IntPtr(-1), x, y, 0, 0, 0x41);
+    uint me = GetCurrentThreadId(), other = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+    bool joined = other != 0 && other != me && AttachThreadInput(me, other, true);
+    SetForegroundWindow(d);
+    if (joined) AttachThreadInput(me, other, false);
+    return true;
+  }
+  '
+  $ready = $true
+} catch { }
+
+$kind = [Console]::In.ReadLine()
+if (-not $kind) { exit }
+
+if ($ready) {
+  $app = [Native.Win]::GetForegroundWindow()
+  $area = [System.Windows.Forms.Screen]::FromHandle($app).WorkingArea
+  $lift = New-Object System.Windows.Forms.Timer
+  $lift.Interval = 50
+  $lift.add_Tick({ if ([Native.Win]::Lift($owner.Handle, $app, $area.Left, $area.Top, $area.Right, $area.Bottom)) { $lift.Stop() } })
+  $lift.Start()
+}
 $owner.Show()
 $owner.Activate()
 
-# Foreground nudge is best-effort: Add-Type -MemberDefinition needs a C# compiler, which
-# hardened or very old systems may lack. A failure here must not stop the dialog opening.
-try {
-  Add-Type -Namespace Native -Name Win -MemberDefinition '
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
-  '
-  [Native.Win]::BringWindowToTop($owner.Handle) | Out-Null
-  [Native.Win]::SetForegroundWindow($owner.Handle) | Out-Null
-} catch { }
-`;
-
-const DIALOG_EPILOGUE = `
+if ($kind -eq 'folder') {
+  $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+  $dialog.Description = 'Choose where clips are saved'
+  $dialog.ShowNewFolderButton = $true
+  # .NET Core only: puts the text in the title bar of the modern picker.
+  if ($dialog.PSObject.Properties.Name -contains 'UseDescriptionForTitle') { $dialog.UseDescriptionForTitle = $true }
+  if ($dialog.PSObject.Properties.Name -contains 'AutoUpgradeEnabled') { $dialog.AutoUpgradeEnabled = $true }
+  if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.WriteLine($dialog.SelectedPath) }
+} else {
+  $dialog = New-Object System.Windows.Forms.OpenFileDialog
+  $dialog.Title = 'Choose a video to split'
+  $dialog.Filter = 'Video files|*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v|All files|*.*'
+  if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::Out.WriteLine($dialog.FileName) }
+}
 $owner.Close()
 $owner.Dispose()
 `;
-
-/** Native file picker, so large files are read in place instead of copied. */
-function browseForVideo() {
-  if (process.platform !== 'win32') return Promise.resolve(null);
-
-  return runPowerShell(`${DIALOG_PROLOGUE}
-$dialog = New-Object System.Windows.Forms.OpenFileDialog
-$dialog.Title = 'Choose a video to split'
-$dialog.Filter = 'Video files|*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v|All files|*.*'
-if ($dialog.ShowDialog($owner) -eq 'OK') { Write-Output $dialog.FileName }
-${DIALOG_EPILOGUE}`).then((picked) => (picked && fs.existsSync(picked) ? picked : null));
-}
-
-/** Native folder picker for choosing where clips are written. */
-function browseForFolder() {
-  if (process.platform !== 'win32') return Promise.resolve(null);
-
-  return runPowerShell(`${DIALOG_PROLOGUE}
-$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-$dialog.Description = 'Choose where clips are saved'
-$dialog.ShowNewFolderButton = $true
-# .NET Core only: puts the text in the title bar of the modern picker.
-if ($dialog.PSObject.Properties.Name -contains 'UseDescriptionForTitle') { $dialog.UseDescriptionForTitle = $true }
-if ($dialog.PSObject.Properties.Name -contains 'AutoUpgradeEnabled') { $dialog.AutoUpgradeEnabled = $true }
-if ($dialog.ShowDialog($owner) -eq 'OK') { Write-Output $dialog.SelectedPath }
-${DIALOG_EPILOGUE}`).then((picked) => (picked && fs.existsSync(picked) ? picked : null));
-}
 
 function openInFileManager(target) {
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) return;
@@ -865,14 +914,14 @@ async function handleApi(req, res, url) {
       return sendThumb(res, url);
 
     case 'POST /api/browse': {
-      const picked = await browseForVideo();
+      const picked = await pickWith('video');
       if (!picked) return sendJson(res, 200, { cancelled: true });
       const source = await addSource(picked);
       return source ? sendJson(res, 200, source) : sendJson(res, 400, { error: NOT_A_VIDEO });
     }
 
     case 'POST /api/browse-folder': {
-      const picked = await browseForFolder();
+      const picked = await pickWith('folder');
       return sendJson(res, 200, picked ? { path: picked } : { cancelled: true });
     }
 
@@ -1042,6 +1091,7 @@ server.once('listening', () => {
   console.log(`ffmpeg: ${ffmpeg.FFMPEG}`);
   console.log(`Output: ${defaultOutputRoot}`);
   if (!process.env.SPLIT_VIDEO_NO_OPEN) openWindow(url);
+  warmPicker();
 
   // Probe once in the background so the first split doesn't wait for it.
   ffmpeg.detectEncoder().then((name) => {
