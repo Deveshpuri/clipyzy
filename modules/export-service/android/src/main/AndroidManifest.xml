@@ -1,0 +1,23 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <!-- Android 15 (targetSdk 35) added a type for exactly this workload — transcoding
+       media the user asked for. dataSync is kept for Android 14 and below, which has
+       no mediaProcessing type, and is chosen at runtime in the service. -->
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+
+  <application>
+    <!-- Fully qualified: a leading-dot name would resolve against the *app* package
+         during manifest merge, not this library's namespace.
+
+         stopWithTask=false is the point of the whole service: swiping the app away
+         from recents removes the task, and the default would take the export with it. -->
+    <service
+      android:name="expo.modules.exportservice.ExportForegroundService"
+      android:exported="false"
+      android:stopWithTask="false"
+      android:foregroundServiceType="mediaProcessing|dataSync"/>
+  </application>
+</manifest>

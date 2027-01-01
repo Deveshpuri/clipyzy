@@ -1,0 +1,23 @@
+{
+  "name": "split-video-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Desktop build of Split Video — local web UI, bundled ffmpeg, nothing leaves the machine.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "build": "node build.js"
+  },
+  "bin": "server.js",
+  "pkg": {
+    "assets": [
+      "public/**/*",
+      "bin/**/*"
+    ],
+    "outputPath": "dist"
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^5.16.1"
+  },
+  "license": "MIT"
+}
