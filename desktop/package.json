@@ -1,6 +1,6 @@
 {
   "name": "split-video-desktop",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Desktop build of Split Video — local web UI, bundled ffmpeg, nothing leaves the machine.",
   "main": "server.js",
