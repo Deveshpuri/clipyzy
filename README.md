@@ -58,15 +58,34 @@ Watch each part as it's made. Click a finished part to play it.
 
 ## Speed
 
-A 40-minute 360p video, cut into about 30 clips at 9:16 with a blurred background, two texts
-and Small size:
+Tested with a 40-minute 360p video, cut into about 30 clips at 9:16 with a blurred background,
+two texts and Small size:
 
-| Device | Time | Speed |
+| | Windows `.exe` | Android app |
 |---|---|---|
-| Laptop, Ryzen 5 5500U | 2 min 14 s | 18x |
-| Android phone | about 11.6 min | 3.5x |
+| Device | Laptop, Ryzen 5 5500U | Android phone |
+| Time | **2 min 14 s** | **about 11.6 min** |
+| Speed | 18x | 3.5x |
+| Voice and picture in sync | ✅ Within 19 ms | ✅ Within 10 ms |
+| Blur and two texts | ✅ | ✅ |
+| Keeps going in the background | ✅ | ✅ With a notification |
+| Best for | Long videos | Short videos, or away from the computer |
 
-Yours will differ with the device and the video.
+Sync was measured on three or four clips from each split.
+
+### How long a video takes
+
+Estimates from that test, with the same settings:
+
+| Video length | Windows `.exe` | Android app |
+|---|---|---|
+| 10 min | about 35 s | about 3 min |
+| 30 min | about 1 min 40 s | about 9 min |
+| 1 hour | about 3 min 20 s | about 17 min |
+| 2 h 41 min | about 9 min | about 47 min |
+
+Full HD video takes about twice as long on the same laptop. Yours will differ with the device
+and the video.
 
 ## Build it yourself
 
