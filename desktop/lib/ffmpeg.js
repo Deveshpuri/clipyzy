@@ -127,11 +127,24 @@ function progressSeconds(line) {
   return match ? Number(match[1]) / 1e6 : null;
 }
 
+/** Seconds of picture and of sound really in a finished clip; empty if unknown. */
+async function writtenSeconds(file) {
+  const out = await capture(FFPROBE, ['-v', 'error', '-show_entries', 'stream=duration', '-of', 'csv=p=0', file]);
+  return out.split(/\s+/).map(parseFloat).filter(Number.isFinite);
+}
+
+/** "30000/1001" to a number, or 30 when the file doesn't say anything usable. */
+function frameRate(text) {
+  const [n, d] = String(text || '').split('/').map(Number);
+  const fps = n / (d || 1);
+  return fps >= 1 && fps <= 240 ? fps : 30;
+}
+
 /** Duration and video dimensions (as displayed, i.e. after rotation). */
 async function probe(filePath) {
   const out = await capture(FFPROBE, [
     '-v', 'error', '-select_streams', 'v:0',
-    '-show_entries', 'format=duration:stream=codec_name,width,height:stream_side_data=rotation',
+    '-show_entries', 'format=duration:stream=codec_name,width,height,avg_frame_rate:stream_side_data=rotation',
     '-of', 'json', filePath,
   ]);
   try {
@@ -145,6 +158,7 @@ async function probe(filePath) {
       width: (turned ? stream.height : stream.width) || 0,
       height: (turned ? stream.width : stream.height) || 0,
       codec: stream.codec_name || '',
+      fps: frameRate(stream.avg_frame_rate),
     };
   } catch {
     return { durationSec: 0, width: 0, height: 0 };
@@ -344,16 +358,35 @@ function buildDrawText(overlay) {
 }
 
 /**
+ * Video and audio filters that play a clip `speed` times as fast. They come before every
+ * other filter: spare frames are dropped before any work is spent on them, and text
+ * timings count in finished-clip seconds.
+ *
+ * `keepPitch` stretches the sound so voices stay natural. Without it the sound is replayed
+ * at another rate, like a tape: higher when faster, deeper when slower.
+ */
+function speedFilters(speed, keepPitch, fps) {
+  if (speed === 1) return null;
+  const rate = 48000;
+  return {
+    video: `setpts=PTS/${speed},fps=${fps}`,
+    audio: keepPitch ? `atempo=${speed}` : `aresample=${rate},asetrate=${Math.round(rate * speed)},aresample=${rate}`,
+  };
+}
+
+/**
  * Builds argv for one clip. With no filter needed (Original aspect, no overlay) this is
  * a stream copy: no decode, no encode.
+ *
+ * `startSec` and `durSec` are in finished-video time, so at 2x they cover twice as much source.
  */
-function buildClipArgs({ inputPath, outputPath, startSec, durSec, aspect, size, background, overlays = [], encoder, decoder, framing, reencode }) {
+function buildClipArgs({ inputPath, outputPath, startSec, durSec, aspect, size, background, overlays = [], encoder, decoder, framing, reencode, speed = 1, keepPitch = true, fps = 30 }) {
   const base = buildFormatFilter(aspect, size, background, framing);
   const small = size === 'small' && Boolean(base);
   // `-nostdin` stops ffmpeg grabbing the console when several run at once.
   const args = ['-hide_banner', '-v', 'error', '-nostdin', '-nostats', '-progress', 'pipe:1', '-y',
     ...(decoder ? ['-hwaccel', decoder] : []),
-    '-ss', startSec.toFixed(3), '-i', inputPath, '-t', durSec.toFixed(3)];
+    '-ss', (startSec * speed).toFixed(3), '-i', inputPath, '-t', durSec.toFixed(3)];
 
   let filter = base;
   if (overlays.length > 0) {
@@ -365,6 +398,9 @@ function buildClipArgs({ inputPath, outputPath, startSec, durSec, aspect, size, 
   // `reencode` covers sources whose codecs can't be copied into MP4.
   if (!filter && reencode) filter = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
 
+  const change = speedFilters(speed, keepPitch, fps);
+  if (change) filter = `${change.video},${filter || 'pad=ceil(iw/2)*2:ceil(ih/2)*2'}`;
+
   if (!filter) {
     // `-ss` before `-i` seeks to the nearest keyframe, so copied video and audio start
     // at slightly different points; make_zero re-bases both to the same origin.
@@ -375,6 +411,7 @@ function buildClipArgs({ inputPath, outputPath, startSec, durSec, aspect, size, 
   // The blur recipe declares labels, so it needs filter_complex rather than -vf.
   args.push(filter.includes('[') ? '-filter_complex' : '-vf', filter);
   args.push(...(small ? smallEncoderArgs(encoder) : encoderArgs(encoder)), '-pix_fmt', 'yuv420p');
+  if (change) args.push('-af', change.audio);
   args.push('-c:a', 'aac', '-b:a', small ? String(SMALL_AUDIO_BITRATE) : '128k', '-movflags', '+faststart', outputPath);
   return args;
 }
@@ -427,6 +464,7 @@ module.exports = {
   run,
   capture,
   probe,
+  writtenSeconds,
   progressSeconds,
   grabFrame,
   detectFraming,

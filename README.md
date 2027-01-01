@@ -69,7 +69,8 @@ Without your own signing key the release is signed with the public debug key. Se
 **Windows**
 
 1. Click **Choose video** and pick a video. It's read where it is, not copied.
-2. Set the clip length (fixed or random), the shape and the text. The preview shows the result.
+2. Set the clip length (fixed or random), the speed, the shape and the text. The preview shows the
+   result. Clip lengths are measured after the speed change.
 3. Click **Split video**. Clips go to `C:\SplitVideo` unless you choose another folder.
 
 **Android**
@@ -115,6 +116,8 @@ Watch each part as it's made. Click a finished part to play it.
 ## Features
 
 - Fixed or random clip lengths
+- Windows: speed the video up or slow it down (0.5x to 2x) before it's cut, with the voice kept
+  natural or its pitch changed too
 - 9:16, 1:1 or original shape, with a blurred background, black bars or crop to fill
 - Text on every clip, each with its own timing, and automatic part numbers
 - Small size (540 px wide) or full quality

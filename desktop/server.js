@@ -463,7 +463,7 @@ const decoderChoices = new Map();
 async function chooseDecoder(job, encoder, lanes, tempDir) {
   if (job.durationSec < MIN_TRIAL_VIDEO_SEC) return null;
   const { codec, width, height } = job.source;
-  const key = [codec, width, height, job.aspect, job.size, job.background].join('|');
+  const key = [codec, width, height, job.aspect, job.size, job.background, job.speed].join('|');
   if (!decoderChoices.has(key)) {
     const choice = await ffmpeg.pickDecoder({
       encoder, lanes, durationSec: job.durationSec,
@@ -472,7 +472,7 @@ async function chooseDecoder(job, encoder, lanes, tempDir) {
         const { code } = await runForJob(job, ffmpeg.buildClipArgs({
           inputPath: job.sourcePath, outputPath: path.join(tempDir, `trial-${n}.mp4`), startSec, durSec,
           aspect: job.aspect, size: job.size, background: job.background, encoder, decoder, framing: job.framing,
-          reencode: true,
+          reencode: true, speed: job.speed, keepPitch: job.keepPitch, fps: job.source.fps,
         }));
         return code === 0;
       },
@@ -483,8 +483,27 @@ async function chooseDecoder(job, encoder, lanes, tempDir) {
   return decoderChoices.get(key);
 }
 
+/** Names the parts a damaged source left empty or short, with where to look in the video. */
+function damageNote(job, empty, short) {
+  const all = [...empty, ...short].sort((a, b) => a - b);
+  const clock = (sec) => {
+    const s = Math.floor(sec);
+    return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const list = (parts) => {
+    const names = parts.sort((a, b) => a - b).slice(0, 12).map((i) => `${i + 1} (${clock(job.segments[i].startSec * job.speed)})`);
+    return names.join(', ') + (parts.length > 12 ? ` and ${parts.length - 12} more` : '');
+  };
+  return [
+    `This video file is damaged or incomplete, so ${all.length} part${all.length === 1 ? ' is' : 's are'} affected.`,
+    empty.length ? `Could not be made: ${list(empty)}.` : '',
+    short.length ? `Shorter than planned: ${list(short)}.` : '',
+    'Download or copy the video again, then split it again.',
+  ].filter(Boolean).join(' ');
+}
+
 async function encodeSplit(job, outputDir, baseName, tempDir) {
-  const needsPixels = job.aspect !== 'original' || job.overlays.length > 0;
+  const needsPixels = job.aspect !== 'original' || job.overlays.length > 0 || job.speed !== 1;
   const encoder = needsPixels ? await ffmpeg.detectEncoder() : 'libx264';
   job.mode = encoder === 'libx264' ? 're-encode (software)' : `re-encode (${encoder.replace('h264_', '').toUpperCase()} hardware)`;
   job.copyFraction = null;
@@ -495,6 +514,8 @@ async function encodeSplit(job, outputDir, baseName, tempDir) {
   let doneSec = 0;
   let working = 0;
   const workers = [];
+  const empty = [];
+  const short = [];
   const tuner = createLaneTuner({
     ...ffmpeg.concurrencyFor(encoder),
     windowMs: 8000,
@@ -524,15 +545,19 @@ async function encodeSplit(job, outputDir, baseName, tempDir) {
         return { ...t, textFilePath };
       });
 
+      // ffmpeg reports success even when a damaged source gave it nothing to write.
+      let reached = 0;
       const attempt = (useEncoder, useDecoder) => {
+        reached = 0;
         const args = ffmpeg.buildClipArgs({
           inputPath: job.sourcePath, outputPath, startSec: segment.startSec, durSec: length,
           aspect: job.aspect, size: job.size, background: job.background, overlays, encoder: useEncoder, decoder: useDecoder, framing: job.framing,
-          reencode: !needsPixels,
+          reencode: !needsPixels, speed: job.speed, keepPitch: job.keepPitch, fps: job.source.fps,
         });
         return runForJob(job, args, (text) => {
           const seconds = ffmpeg.progressSeconds(text);
           if (seconds === null) return;
+          reached = Math.max(reached, seconds);
           job.active.set(i, Math.min(0.99, seconds / length));
           tune();
           push();
@@ -549,7 +574,20 @@ async function encodeSplit(job, outputDir, baseName, tempDir) {
       }
       job.active.delete(i);
 
-      if (result.code === 0) {
+      if (result.code === 0 && reached < 0.1) {
+        fs.rmSync(outputPath, { force: true });
+        // A last sliver past the final frame is not damage, just nothing to show.
+        if (length < 1 && i === job.segments.length - 1) job.clips.pop();
+        else {
+          job.clips[i] = 'f';
+          empty.push(i);
+        }
+      } else if (result.code === 0) {
+        // Damage at a clip's start still lets the timestamps reach its end, so measure the file.
+        // The last clip counts its longer track: sound and picture often end at different times.
+        const tracks = await ffmpeg.writtenSeconds(outputPath);
+        const pick = i === job.segments.length - 1 ? Math.max : Math.min;
+        if (Math.min(reached, tracks.length ? pick(...tracks) : reached) < length - 2) short.push(i);
         job.clips[i] = 'd';
         doneSec += length;
       } else {
@@ -581,6 +619,8 @@ async function encodeSplit(job, outputDir, baseName, tempDir) {
   // By index: workers added while this waits are waited for too.
   for (let n = 0; n < workers.length; n += 1) await workers[n];
   if (failure) throw failure;
+  if (!job.cancelRequested && empty.length === job.segments.length) throw new Error('The video file is damaged or incomplete.');
+  if (empty.length || short.length) job.note = [job.note, damageNote(job, empty, short)].filter(Boolean).join(' ');
 }
 
 async function runJob(job) {
@@ -599,7 +639,7 @@ async function runJob(job) {
     job.framing = await ffmpeg.detectFraming(job.source, job.aspect, job.size, job.sourcePath);
     if (job.framing.crop) {
       job.note = `This video is already ${job.aspect} inside black bars, so the bars were removed.`;
-    } else if (job.framing.fills && job.overlays.length === 0 && job.source.codec === 'h264'
+    } else if (job.framing.fills && job.speed === 1 && job.overlays.length === 0 && job.source.codec === 'h264'
       && !ffmpeg.tooBigToCopy(job.source, ffmpeg.targetDims(job.aspect, job.size), job.size)) {
       job.note = `This video is already ${job.aspect}, so it was cut as it is, without re-encoding.`;
       job.aspect = 'original';
@@ -607,6 +647,7 @@ async function runJob(job) {
 
     // Fast path: nothing to re-encode.
     const copied =
+      job.speed === 1 &&
       ffmpeg.canStreamCopy(job.aspect, job.overlays.length > 0, job.segments) &&
       (await copySplit(job, outputDir, baseName));
     if (!copied) await encodeSplit(job, outputDir, baseName, tempDir);
@@ -655,6 +696,12 @@ const NOT_A_VIDEO = 'That file could not be read as a video.';
 function clipSeconds(value, fallback) {
   const number = Number(value);
   return Number.isFinite(number) && number >= 1 ? number : fallback;
+}
+
+/** How many times faster the clips play: 0.5 to 2, or 1 when it isn't a usable number. */
+function speedOf(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.round(Math.min(2, Math.max(0.5, number)) * 100) / 100 : 1;
 }
 
 /** Validates the split settings; returns `{ segments }` or `{ error }`. */
@@ -724,7 +771,7 @@ async function sendThumb(res, url) {
   } else if (clip && clip.state === 'r') {
     const segment = clip.job.segments[clip.i];
     const reached = (segment.endSec - segment.startSec) * (clip.job.active.get(clip.i) || 0);
-    const at = segment.startSec + Math.floor(reached / 4) * 4;
+    const at = (segment.startSec + Math.floor(reached / 4) * 4) * clip.job.speed;
     image = await thumbnail(`${clip.job.id}:live:${at}`, clip.job.sourcePath, at);
   }
   if (!image || !image.length) {
@@ -814,7 +861,10 @@ async function createJob(req, res) {
     return sendJson(res, 400, { error: 'Source video not found. Choose it again.' });
   }
 
-  const { segments, error } = buildSegments(body, source.durationSec);
+  // Speed comes first: lengths are cut from the video as it will play.
+  const speed = speedOf(body.speed);
+  const durationSec = source.durationSec / speed;
+  const { segments, error } = buildSegments(body, durationSec);
   if (error) return sendJson(res, 400, { error });
 
   const outputRoot = String(body.outputRoot || '').trim().replace(/^"|"$/g, '') || suggestOutputRoot(body.sourcePath);
@@ -828,7 +878,7 @@ async function createJob(req, res) {
   }
 
   // Clips together weigh roughly as much as the source; warn before filling a disk.
-  const sourceBytes = fs.statSync(body.sourcePath).size;
+  const sourceBytes = fs.statSync(body.sourcePath).size / speed;
   const outputFree = freeSpace(outputRoot);
   if (outputFree !== null && sourceBytes > outputFree - 512 * 1024 ** 2) {
     return sendJson(res, 507, {
@@ -853,7 +903,9 @@ async function createJob(req, res) {
     title: sanitizeTitle(String(body.title || path.parse(body.sourcePath).name).slice(0, 80)),
     sourcePath: body.sourcePath,
     source,
-    durationSec: source.durationSec,
+    durationSec,
+    speed,
+    keepPitch: body.keepPitch !== false,
     segments,
     aspect: ASPECTS.has(body.aspect) ? body.aspect : '9:16',
     background: BACKGROUNDS.has(body.background) ? body.background : 'blur',
@@ -940,7 +992,7 @@ async function handleApi(req, res, url) {
 
     case 'POST /api/preview': {
       const body = await readJsonBody(req);
-      const { segments, error } = buildSegments(body, Number(body.durationSec) || 0);
+      const { segments, error } = buildSegments(body, (Number(body.durationSec) || 0) / speedOf(body.speed));
       if (error) return sendJson(res, 200, { count: 0, durations: [], error });
       return sendJson(res, 200, {
         count: segments.length,
