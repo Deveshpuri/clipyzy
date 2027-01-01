@@ -44,7 +44,7 @@ It listens on `127.0.0.1` only, so nothing leaves your computer.
 
 ### Android, step by step
 
-1. Install Node.js 20 or newer, JDK 17 and the Android SDK (it comes with
+1. Install Node.js 20.19.4 or newer, JDK 17 and the Android SDK (it comes with
    [Android Studio](https://developer.android.com/studio)), and set `ANDROID_HOME` to the SDK
    folder. On Windows, do all of this inside WSL.
 2. Get the code and build it. The first build can take 15 minutes or more:
